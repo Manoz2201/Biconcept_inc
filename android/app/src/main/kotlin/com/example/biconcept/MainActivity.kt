@@ -5,12 +5,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,15 +21,43 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private val exportChannel = "com.example.biconcept/export"
     private val callerIdChannel = "com.example.biconcept/caller_id"
+    private val shareChannel = "com.example.biconcept/incoming_share"
+    private val shareEventsChannel = "com.example.biconcept/incoming_share_events"
     private val saveBackup = 4101
     private val pickBackup = 4102
     private val callerIdPermissions = 4103
     private var pendingResult: MethodChannel.Result? = null
     private var pendingBackupFile: File? = null
     private var pendingCallerIdResult: MethodChannel.Result? = null
+    private var shareSink: EventChannel.EventSink? = null
+    private var pendingShare: List<Map<String, String>>? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shareChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "takePending" -> {
+                        val pending = pendingShare
+                        pendingShare = null
+                        result.success(pending)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, shareEventsChannel)
+            .setStreamHandler(
+                object : EventChannel.StreamHandler {
+                    override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                        shareSink = events
+                    }
+
+                    override fun onCancel(arguments: Any?) {
+                        shareSink = null
+                    }
+                },
+            )
+        captureShare(intent)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, callerIdChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -118,6 +148,12 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureShare(intent)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -329,6 +365,114 @@ class MainActivity : FlutterActivity() {
                 Uri.parse("package:$packageName"),
             ),
         )
+    }
+
+    private fun captureShare(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_SEND &&
+            action != Intent.ACTION_SEND_MULTIPLE &&
+            action != Intent.ACTION_VIEW
+        ) {
+            return
+        }
+        if (action == Intent.ACTION_VIEW) {
+            val scheme = intent.data?.scheme?.lowercase()
+            if (scheme == "biconcept" || scheme == "https" || scheme == "http") return
+        }
+        val files = shareUris(intent).mapNotNull { copyShareUri(it, intent.type) }
+        if (files.isEmpty()) return
+        val sink = shareSink
+        if (sink != null) {
+            sink.success(files)
+        } else {
+            pendingShare = files
+        }
+    }
+
+    private fun shareUris(intent: Intent): List<Uri> {
+        val uris = mutableListOf<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                extraUri(intent, Intent.EXTRA_STREAM)?.let(uris::add)
+                intent.data?.let { if (!uris.contains(it)) uris.add(it) }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                extraUriList(intent, Intent.EXTRA_STREAM)?.let(uris::addAll)
+            }
+            Intent.ACTION_VIEW -> intent.data?.let(uris::add)
+        }
+        return uris
+    }
+
+    private fun extraUri(intent: Intent, key: String): Uri? {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(key, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(key)
+        }
+    }
+
+    private fun extraUriList(intent: Intent, key: String): ArrayList<Uri>? {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableArrayListExtra(key, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra(key)
+        }
+    }
+
+    private fun copyShareUri(uri: Uri, intentMime: String?): Map<String, String>? {
+        return try {
+            val name = displayName(uri)
+            val mime = contentResolver.getType(uri) ?: intentMime ?: mimeFromName(name)
+            val folder = File(cacheDir, "incoming")
+            if (!folder.exists()) folder.mkdirs()
+            val dest = File(folder, safeFileName(name))
+            contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            if (!dest.exists() || dest.length() == 0L) return null
+            mapOf(
+                "path" to dest.absolutePath,
+                "name" to name,
+                "mime" to mime,
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun displayName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) {
+                    val value = cursor.getString(index)
+                    if (!value.isNullOrBlank()) return value
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "shared-file"
+    }
+
+    private fun safeFileName(name: String): String {
+        val cleaned = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return if (cleaned.isEmpty()) "shared-file" else cleaned
+    }
+
+    private fun mimeFromName(name: String): String {
+        val lower = name.lowercase()
+        return when {
+            lower.endsWith(".pdf") -> "application/pdf"
+            lower.endsWith(".docx") -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            lower.endsWith(".doc") -> "application/msword"
+            lower.endsWith(".xlsx") -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            lower.endsWith(".xls") -> "application/vnd.ms-excel"
+            lower.endsWith(".csv") -> "text/csv"
+            else -> "*/*"
+        }
     }
 
     private fun directoryJson(entries: List<Any>): String {

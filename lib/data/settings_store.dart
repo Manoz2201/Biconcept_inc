@@ -224,14 +224,27 @@ class SettingsStore {
 
   Future<AppwriteCloudSettings> loadAppwrite() async {
     final synced = await _storage.read(_appwriteSyncedAtKey);
-    var apiKey = AppwriteBackend.compiledApiKey.trim();
-    if (apiKey.isEmpty) {
-      apiKey = (await _storage.read(_appwriteKeyKey))?.trim() ?? '';
-    }
-    if (apiKey.isEmpty) {
-      apiKey = await _cliApiKeyFor(AppwriteBackend.endpoint);
-      if (apiKey.isNotEmpty) {
+    final compiled = sanitizeAppwriteApiKey(AppwriteBackend.compiledApiKey);
+    final stored = sanitizeAppwriteApiKey((await _storage.read(_appwriteKeyKey)) ?? '');
+    final prefs = await LocalCache.instance.loadPrefs();
+    final fromCloud = sanitizeAppwriteApiKey(prefs.appwriteApiKey);
+    final cli = sanitizeAppwriteApiKey(await _cliApiKeyFor(AppwriteBackend.endpoint));
+    final apiKey = [
+      compiled,
+      stored,
+      fromCloud,
+      cli,
+    ].firstWhere(looksLikeAppwriteApiKey, orElse: () => '');
+    if (looksLikeAppwriteApiKey(apiKey) &&
+        !kIsWeb &&
+        Platform.environment['FLUTTER_TEST'] != 'true') {
+      if (stored != apiKey) {
         await _storage.write(_appwriteKeyKey, apiKey);
+      }
+      if (fromCloud != apiKey) {
+        await LocalCache.instance.updatePrefs((item) {
+          item.appwriteApiKey = apiKey;
+        });
       }
     }
     return AppwriteBackend.settings(
@@ -240,9 +253,26 @@ class SettingsStore {
     );
   }
 
-  Future<void> saveAppwrite(AppwriteCloudSettings settings) async {
-    if (settings.apiKey.trim().isNotEmpty) {
-      await _storage.write(_appwriteKeyKey, settings.apiKey.trim());
+  Future<bool> hasCliAppwriteKey() async {
+    return looksLikeAppwriteApiKey(await _cliApiKeyFor(AppwriteBackend.endpoint));
+  }
+
+  Future<String> storedAppwriteApiKey() async {
+    return sanitizeAppwriteApiKey((await _storage.read(_appwriteKeyKey)) ?? '');
+  }
+
+  Future<void> saveAppwrite(AppwriteCloudSettings settings, {bool syncToCloud = true}) async {
+    final key = sanitizeAppwriteApiKey(settings.apiKey);
+    if (looksLikeAppwriteApiKey(key)) {
+      await _storage.write(_appwriteKeyKey, key);
+      if (syncToCloud) {
+        final prefs = await LocalCache.instance.loadPrefs();
+        if (sanitizeAppwriteApiKey(prefs.appwriteApiKey) != key) {
+          await LocalCache.instance.updatePrefs((item) {
+            item.appwriteApiKey = key;
+          });
+        }
+      }
     }
     if (settings.lastSyncedAt == null) {
       await _storage.delete(_appwriteSyncedAtKey);
@@ -261,13 +291,16 @@ class SettingsStore {
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map) return '';
       final want = normalizeAppwriteEndpoint(endpoint);
+      var fallback = '';
       for (final value in decoded.values) {
         if (value is! Map) continue;
         final item = Map<String, dynamic>.from(value);
         if (normalizeAppwriteEndpoint(item['endpoint']?.toString() ?? '') != want) continue;
-        final key = item['key']?.toString().trim() ?? '';
-        if (key.isNotEmpty) return key;
+        final key = sanitizeAppwriteApiKey(item['key']?.toString() ?? '');
+        if (looksLikeAppwriteApiKey(key)) return key;
+        if (fallback.isEmpty && key.isNotEmpty) fallback = key;
       }
+      return fallback;
     } catch (_) {}
     return '';
   }

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'core/router/app_router.dart';
+import 'data/incoming_share.dart';
 import 'features/auth/domain/deep_link_payload.dart';
 import 'features/chat/sync/chat_bootstrap.dart';
 import 'features/platform/presentation/providers/platform_providers.dart';
@@ -28,6 +29,7 @@ class _BiconceptAppState extends ConsumerState<BiconceptApp> {
     final appLinks = AppLinks();
     appLinks.getInitialLink().then(_openDeepLink);
     _links = appLinks.uriLinkStream.listen(_openDeepLink);
+    unawaited(IncomingShareInbox.instance.ensureStarted());
   }
 
   @override

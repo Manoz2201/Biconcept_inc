@@ -1,0 +1,31 @@
+name: Workers AI
+
+# Deploys the first-party Cloudflare Worker that runs Workers AI for Manoj.
+# Requires CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN GitHub secrets.
+on:
+  push:
+    branches: [main]
+    paths:
+      - workers/biconcept-ai/**
+      - .github/workflows/workers-ai.yml
+  workflow_dispatch:
+
+concurrency:
+  group: workers-ai-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy biconcept-ai worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy Cloudflare Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers/biconcept-ai
+          command: deploy

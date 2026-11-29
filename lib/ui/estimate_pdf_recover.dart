@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../data/incoming_share.dart';
 import '../export/estimate_pdf_recovery.dart';
 import '../models/estimate_models.dart';
 
@@ -11,15 +12,29 @@ Future<void> recoverEstimatesFromPdf(
   BuildContext context, {
   EstimateCatalog? catalog,
   Future<void> Function()? onDone,
+  List<IncomingShareFile>? files,
 }) async {
-  final picked = await FilePicker.platform.pickFiles(
-    type: FileType.custom,
-    allowedExtensions: const ['pdf'],
-    withData: true,
-    allowMultiple: true,
-  );
+  final shared = files ?? const <IncomingShareFile>[];
+  late final List<({String name, Uint8List? bytes})> sources;
+  if (shared.isNotEmpty) {
+    sources = [
+      for (final file in shared)
+        (name: file.name, bytes: await file.readBytes()),
+    ];
+  } else {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['pdf'],
+      withData: true,
+      allowMultiple: true,
+    );
+    if (!context.mounted) return;
+    if (picked == null || picked.files.isEmpty) return;
+    sources = [
+      for (final file in picked.files) (name: file.name, bytes: await _fileBytes(file)),
+    ];
+  }
   if (!context.mounted) return;
-  if (picked == null || picked.files.isEmpty) return;
 
   var restored = 0;
   var skipped = 0;
@@ -27,9 +42,9 @@ Future<void> recoverEstimatesFromPdf(
   final errors = <String>[];
   final recovery = EstimatePdfRecovery();
 
-  for (final file in picked.files) {
+  for (final file in sources) {
     try {
-      final bytes = await _fileBytes(file);
+      final bytes = file.bytes;
       if (bytes == null || bytes.isEmpty) {
         errors.add('${file.name}: could not read file');
         continue;

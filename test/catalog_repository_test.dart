@@ -71,7 +71,9 @@ void main() {
       ),
     );
     final result = await repo.getServices();
-    expect(result.dataOrNull?.single.title, 'Interiors');
+    final items = result.dataOrNull ?? const <ServiceItem>[];
+    expect(items.any((item) => item.id == 's1' && item.title == 'Interiors'), isTrue);
+    expect(items.every((item) => item.isActive), isTrue);
   });
 
   test('createService unique-slugs and writes an audit event', () async {

@@ -13,6 +13,7 @@ import '../theme/app_theme.dart';
 import '../util/call_phone.dart';
 import '../util/format.dart';
 import 'new_estimate_flow.dart';
+import 'widgets/app_pull_to_sync.dart';
 
 const _followKinds = ['Call', 'WhatsApp', 'Visit', 'Email', 'Other'];
 
@@ -404,7 +405,9 @@ class ClientsPageState extends State<ClientsPage> {
     }
     final items = _filtered;
     final pad = widget.compact ? 16.0 : 24.0;
-    return CustomScrollView(
+    return AppPullToSync(
+      onSynced: _reload,
+      child: CustomScrollView(
       slivers: [
         SliverPadding(
           padding: EdgeInsets.fromLTRB(pad, widget.compact ? 4 : 8, pad, 0),
@@ -465,6 +468,7 @@ class ClientsPageState extends State<ClientsPage> {
             ),
           ),
       ],
+    ),
     );
   }
 }

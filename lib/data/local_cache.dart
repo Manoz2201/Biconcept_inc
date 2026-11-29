@@ -29,6 +29,10 @@ class AppPrefsCache {
     this.githubToken = '',
     this.geminiApiKey = '',
     this.geminiModel = '',
+    this.appwriteApiKey = '',
+    this.pinA = '',
+    this.pinB = '',
+    this.pinV = '',
     this.savedAt,
   })  : recentAreaNames = recentAreaNames ?? <String>[],
         recentWorkTypeIds = recentWorkTypeIds ?? <String>[],
@@ -52,6 +56,10 @@ class AppPrefsCache {
   String githubToken;
   String geminiApiKey;
   String geminiModel;
+  String appwriteApiKey;
+  String pinA;
+  String pinB;
+  String pinV;
   DateTime? savedAt;
 
   Map<String, dynamic> toJson() => {
@@ -73,6 +81,10 @@ class AppPrefsCache {
         'githubToken': githubToken,
         'geminiApiKey': geminiApiKey,
         'geminiModel': geminiModel,
+        'appwriteApiKey': appwriteApiKey,
+        'pinA': pinA,
+        'pinB': pinB,
+        'pinV': pinV,
         'savedAt': savedAt?.toIso8601String(),
       };
 
@@ -96,6 +108,10 @@ class AppPrefsCache {
       githubToken: json['githubToken']?.toString() ?? '',
       geminiApiKey: json['geminiApiKey']?.toString() ?? '',
       geminiModel: json['geminiModel']?.toString() ?? '',
+      appwriteApiKey: json['appwriteApiKey']?.toString() ?? '',
+      pinA: json['pinA']?.toString() ?? '',
+      pinB: json['pinB']?.toString() ?? '',
+      pinV: json['pinV']?.toString() ?? '',
       savedAt: DateTime.tryParse(json['savedAt']?.toString() ?? ''),
     );
   }

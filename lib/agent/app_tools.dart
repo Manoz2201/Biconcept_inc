@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -7,11 +9,17 @@ import '../data/appwrite_auto_sync.dart';
 import '../data/appwrite_sync.dart';
 import '../data/catalog_repository.dart';
 import '../data/client_store.dart';
+import '../data/comparative_estimate.dart';
+import '../data/competitor_quote.dart';
 import '../data/draft_store.dart';
 import '../data/local_cache.dart';
+import '../data/pin_store.dart';
+import '../features/auth/domain/pin_access.dart';
+import '../data/pdf_page_ocr.dart';
 import '../data/schedule.dart';
 import '../data/estimate_revisions.dart';
 import '../data/settings_store.dart';
+import '../export/estimate_pdf_recovery.dart';
 import '../features/realty/data/realty_interest_store.dart';
 import '../features/realty/data/realty_store.dart';
 import '../features/realty/domain/realty_models.dart';
@@ -21,6 +29,7 @@ import '../models/office_models.dart';
 import '../util/when.dart';
 import 'agent_service.dart';
 import 'catalog_tools.dart';
+import 'gemini_attachments.dart';
 
 /// CRM, calendar, accounts, cloud, and search tools on top of [CatalogTools].
 class AppTools {
@@ -437,29 +446,189 @@ class AppTools {
         },
       },
     },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'compare_attached_quote',
+        'description':
+            'Compare an attached competitor PDF/Word/Excel with a BiConcept estimate. Matches rate, area/qty, description, and work scope. Uses Gemini to read page images when needed.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'estimateId': {'type': 'string'},
+            'client': {'type': 'string', 'description': 'Client or project name if estimateId is omitted'},
+            'fileId': {'type': 'string'},
+            'fileName': {'type': 'string'},
+            'matchBy': {
+              'type': 'string',
+              'description': 'auto, rate, area, description, or workScope',
+            },
+          },
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'match_competitor_quote',
+        'description':
+            'Parse an attached competitor quote and list how each item matches our estimate by rate, area/qty, description, or work scope. Does not change the estimate.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'estimateId': {'type': 'string'},
+            'client': {'type': 'string'},
+            'fileId': {'type': 'string'},
+            'fileName': {'type': 'string'},
+            'matchBy': {
+              'type': 'string',
+              'description': 'auto, rate, area, description, or workScope',
+            },
+          },
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'apply_competitor_rates',
+        'description':
+            'Copy competitor unit rates onto matching lines of our estimate. Match by rate, area, description, or work scope.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'estimateId': {'type': 'string'},
+            'client': {'type': 'string'},
+            'fileId': {'type': 'string'},
+            'fileName': {'type': 'string'},
+            'matchBy': {'type': 'string'},
+          },
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'apply_competitor_quantities',
+        'description':
+            'Copy competitor quantities/areas onto matching lines of our estimate.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'estimateId': {'type': 'string'},
+            'client': {'type': 'string'},
+            'fileId': {'type': 'string'},
+            'fileName': {'type': 'string'},
+            'matchBy': {'type': 'string'},
+          },
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'add_competitor_scopes',
+        'description':
+            'Add competitor-only items (missing from our quote) as custom lines on the current BiConcept estimate.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'estimateId': {'type': 'string'},
+            'client': {'type': 'string'},
+            'fileId': {'type': 'string'},
+            'fileName': {'type': 'string'},
+            'matchBy': {'type': 'string'},
+          },
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'get_pins',
+        'description':
+            'Read the current studio PIN codes for A, B, and V. They are stored on the Appwrite company table.',
+        'parameters': {'type': 'object', 'properties': {}},
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'set_pin',
+        'description':
+            'Set the 4-digit PIN for staff slot A, B, or V. Requires the studio universal key, then syncs to Appwrite.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'which': {'type': 'string', 'description': 'A, B, or V'},
+            'pin': {'type': 'string', 'description': 'New 4-digit PIN'},
+            'universalKey': {'type': 'string', 'description': 'Studio universal key required to save or reset PINs'},
+          },
+          'required': ['which', 'pin', 'universalKey'],
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'reset_pins',
+        'description':
+            'Reset A, B, and V PINs. Always requires the studio universal key. Omit new pins to restore factory defaults.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'universalKey': {'type': 'string', 'description': 'Studio universal key (required)'},
+            'pinA': {'type': 'string'},
+            'pinB': {'type': 'string'},
+            'pinV': {'type': 'string'},
+          },
+          'required': ['universalKey'],
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'recover_estimate_from_file',
+        'description':
+            'Restore a BiConcept client and estimate from an attached estimate PDF that was exported earlier.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'fileId': {'type': 'string'},
+            'fileName': {'type': 'string'},
+          },
+        },
+      },
+    },
   ];
 
-  static String workersAiToolPrompt() {
+  static String geminiToolPrompt() {
     final names = [
       for (final item in definitions)
         if (item['function'] is Map) (item['function'] as Map)['name']?.toString() ?? '',
     ].where((name) => name.isNotEmpty).join(', ');
     return '''
-You operate the full BiConcept app: dashboard, estimates, clients/CRM, realty inventory, calendar, accounts, rate card, settings, and quotations.
+You operate the full BiConcept app with Gemini: dashboard, estimates, clients/CRM, realty inventory, calendar, accounts, rate card, settings, and quotations.
 Use tools for any in-app action the user asks for. Do not say you are only an estimator.
 Interview the user. Ask short questions; do not invent missing details.
 New client: ask name, then phone and project/site (email/address optional). Then save_client.
 New estimate: ask which client, then which work scope (gypsum, painting, HVAC…). search_rate_card if needed, then create_estimate with client and workScope. If the client is not in CRM, save_client first.
 GST: set_estimate_meta includeGst false when the client finds the inclusive total high; quoted total then excludes GST with a transparency note.
+Estimate discount: set_estimate_meta discountPercent 10 or discountAmount 50000 (toggle percent vs rupee amount). Discount applies before GST.
 Follow-up reminder: ask which client, when to remind, and Call/WhatsApp/Visit. Then add_client_follow_up so it is stored on the client and on the calendar with a notification.
 Realty: list_realty_projects, get_realty_project, list_realty_interests, save_realty_interest.
 Internet: web_search and web_fetch (built in). Prefer tools over guessing.
 Database: app_overview for local counts; query_database for Appwrite tables clients, estimates, company, catalog, realty, realty_interests, office. Use sync_cloud to pull/push.
-Attached files: list_session_files, read_session_file, save_file_summary. PDF/Word/Excel text is also in session context — summarize when asked and save the summary.
+Attached files: list_session_files, read_session_file, save_file_summary.
+Competitor quotes: compare_attached_quote, match_competitor_quote, apply_competitor_rates, apply_competitor_quantities, add_competitor_scopes. Match by rate, area, description, or workScope. Our old PDFs: recover_estimate_from_file.
+Studio PINs: get_pins, set_pin, reset_pins. Saving or resetting always needs the universal key. Slide down on any main screen to sync_cloud.
 App tools: $names.
 Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
 ''';
   }
+
+  static String workersAiToolPrompt() => geminiToolPrompt();
 
   Future<Map<String, dynamic>> snapshot() async {
     final clients = await _clients.list();
@@ -566,6 +735,24 @@ Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
           return await _saveRealtyInterest(args);
         case 'revise_estimate':
           return await _reviseEstimate(args);
+        case 'compare_attached_quote':
+          return await _compareAttachedQuote(args);
+        case 'match_competitor_quote':
+          return await _matchCompetitorQuote(args);
+        case 'apply_competitor_rates':
+          return await _applyCompetitorQuote(args, rates: true);
+        case 'apply_competitor_quantities':
+          return await _applyCompetitorQuote(args, quantities: true);
+        case 'add_competitor_scopes':
+          return await _applyCompetitorQuote(args, addMissing: true);
+        case 'get_pins':
+          return await _getPins();
+        case 'set_pin':
+          return await _setPin(args);
+        case 'reset_pins':
+          return await _resetPins(args);
+        case 'recover_estimate_from_file':
+          return await _recoverEstimateFromFile(args);
         default:
           return await catalogTools.execute(name, argumentsJson);
       }
@@ -1135,6 +1322,259 @@ Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
       'revision': next.revision,
       'client': next.client,
     });
+  }
+
+  Future<String> _compareAttachedQuote(Map<String, dynamic> args) async {
+    final loaded = await _loadCompetitorCompare(args);
+    if (loaded is String) return loaded;
+    final bundle = loaded as ({EstimateDraft ours, CompetitorQuoteParseResult parsed, Uint8List? bytes, String fileName, CompetitorMatchFocus focus});
+    final comparative = await ComparativeEstimateAgent().run(
+      ours: bundle.ours,
+      parsed: bundle.parsed,
+      fileName: bundle.fileName,
+      fileBytes: bundle.bytes,
+      catalog: catalogTools.catalog,
+      focus: bundle.focus,
+    );
+    return jsonEncode({
+      'ok': true,
+      'fileName': comparative.fileName,
+      'client': bundle.ours.client,
+      'project': bundle.ours.project,
+      'matchBy': bundle.focus.name,
+      'ourTotal': comparative.ourTotal,
+      'theirTotal': comparative.theirTotal,
+      'discountedTotal': bundle.parsed.discountedTotal,
+      'discountPercent': bundle.parsed.discountPercent,
+      'delta': comparative.delta,
+      'fromGemini': comparative.fromGemini,
+      'summary': comparative.summary,
+      'recommendations': comparative.recommendations,
+      'rows': [
+        for (final row in comparative.rows.take(50))
+          {
+            'name': row.name,
+            'workType': row.workType,
+            'area': row.area,
+            'verdict': row.verdictLabel,
+            'ourQty': row.ourQty,
+            'theirQty': row.theirQty,
+            'ourRate': row.ourRate,
+            'theirRate': row.theirRate,
+            'ourSpec': row.ourSpec,
+            'theirSpec': row.theirSpec,
+            'note': row.note,
+          },
+      ],
+    });
+  }
+
+  Future<String> _matchCompetitorQuote(Map<String, dynamic> args) async {
+    final loaded = await _loadCompetitorCompare(args);
+    if (loaded is String) return loaded;
+    final bundle = loaded as ({EstimateDraft ours, CompetitorQuoteParseResult parsed, Uint8List? bytes, String fileName, CompetitorMatchFocus focus});
+    final matcher = CompetitorCompare();
+    return jsonEncode({
+      'ok': true,
+      'fileName': bundle.fileName,
+      'matchBy': bundle.focus.name,
+      'itemCount': bundle.parsed.items.length,
+      'quotedTotal': bundle.parsed.quotedTotal,
+      'discountedTotal': bundle.parsed.discountedTotal,
+      'matches': [
+        for (final item in bundle.parsed.items.take(60))
+          {
+            'competitor': item.name,
+            'workType': item.workType,
+            'area': item.area,
+            'theirQty': item.quantity,
+            'theirRate': item.unitRate,
+            'theirAmount': item.impliedAmount,
+            'matchedLine': matcher.matchOurLine(bundle.ours, item, catalogTools.catalog, focus: bundle.focus)?.name,
+            'score': [
+              for (final line in bundle.ours.lines) scoreCompetitorMatch(line, item, focus: bundle.focus),
+            ].fold<double>(0, (best, value) => value > best ? value : best),
+          },
+      ],
+    });
+  }
+
+  Future<String> _applyCompetitorQuote(
+    Map<String, dynamic> args, {
+    bool rates = false,
+    bool quantities = false,
+    bool addMissing = false,
+  }) async {
+    final loaded = await _loadCompetitorCompare(args);
+    if (loaded is String) return loaded;
+    final bundle = loaded as ({EstimateDraft ours, CompetitorQuoteParseResult parsed, Uint8List? bytes, String fileName, CompetitorMatchFocus focus});
+    final result = applyCompetitorToDraft(
+      draft: bundle.ours,
+      items: bundle.parsed.items,
+      catalog: catalogTools.catalog,
+      rates: rates,
+      quantities: quantities,
+      addMissing: addMissing,
+      focus: bundle.focus,
+    );
+    catalogTools.draft = bundle.ours;
+    await _drafts.save(bundle.ours);
+    await actions?.onOpenQuotation?.call(bundle.ours);
+    await _changed();
+    return jsonEncode({
+      'ok': true,
+      'matchBy': bundle.focus.name,
+      'ratesUpdated': result.ratesUpdated,
+      'quantitiesUpdated': result.quantitiesUpdated,
+      'scopesAdded': result.scopesAdded,
+      'grandTotal': bundle.ours.totals.grandTotal,
+    });
+  }
+
+  Future<Object> _loadCompetitorCompare(Map<String, dynamic> args) async {
+    final file = _sessionFile(args);
+    if (file == null) return jsonEncode({'error': 'Attach a competitor PDF, Word, or Excel first'});
+    final ours = await _findDraft(
+      id: args['estimateId']?.toString(),
+      client: args['client']?.toString(),
+    );
+    if (ours == null) {
+      return jsonEncode({'error': 'Open or name the BiConcept estimate to compare against'});
+    }
+    final bytes = await _sessionBytes(file);
+    CompetitorQuoteParseResult parsed;
+    if (bytes != null && bytes.isNotEmpty) {
+      parsed = await CompetitorQuoteParser().parseAsync(
+        bytes: bytes,
+        fileName: file.name,
+        catalog: catalogTools.catalog,
+        readPdfPages: (pdfBytes, onProgress) => readPdfPagesAsQuoteText(
+          pdfBytes: pdfBytes,
+          onProgress: onProgress,
+        ),
+      );
+    } else if (file.text.trim().isNotEmpty) {
+      parsed = CompetitorQuoteParser().parseTextResult(file.text, catalogTools.catalog);
+    } else {
+      return jsonEncode({'error': 'Could not read ${file.name}. Attach the file again.'});
+    }
+    if (parsed.items.isEmpty) {
+      return jsonEncode({'error': 'No readable line items in ${file.name}'});
+    }
+    return (
+      ours: ours,
+      parsed: parsed,
+      bytes: bytes,
+      fileName: file.name,
+      focus: parseCompetitorMatchFocus(args['matchBy']?.toString()),
+    );
+  }
+
+  Future<String> _getPins() async {
+    final codes = await PinStore().load();
+    return jsonEncode({
+      'ok': true,
+      'A': codes.a,
+      'B': codes.b,
+      'V': codes.v,
+      'synced': true,
+    });
+  }
+
+  Future<String> _setPin(Map<String, dynamic> args) async {
+    final which = PinKind.fromHint(args['which']?.toString() ?? '');
+    final pin = args['pin']?.toString() ?? '';
+    final key = args['universalKey']?.toString() ?? args['key']?.toString() ?? '';
+    if (which == null) return jsonEncode({'error': 'which must be A, B, or V'});
+    if (key.trim().isEmpty) return jsonEncode({'error': kPinFailureMessage});
+    try {
+      final codes = await PinStore().setPin(which, pin, universalKey: key);
+      unawaited(AppwriteAutoSync.instance.syncNow(silent: true));
+      return jsonEncode({'ok': true, 'which': which.hint, 'pin': codes.of(which)});
+    } catch (error) {
+      return jsonEncode({'error': error.toString().replaceFirst('FormatException: ', '')});
+    }
+  }
+
+  Future<String> _resetPins(Map<String, dynamic> args) async {
+    final key = args['universalKey']?.toString() ?? args['key']?.toString() ?? '';
+    try {
+      final defaults = PinCodes.defaults;
+      final pinA = args['pinA']?.toString().trim() ?? '';
+      final pinB = args['pinB']?.toString().trim() ?? '';
+      final pinV = args['pinV']?.toString().trim() ?? '';
+      final next = PinCodes(
+        a: pinA.isEmpty ? defaults.a : pinA,
+        b: pinB.isEmpty ? defaults.b : pinB,
+        v: pinV.isEmpty ? defaults.v : pinV,
+      );
+      final codes = await PinStore().reset(universalKey: key, next: next);
+      unawaited(AppwriteAutoSync.instance.syncNow(silent: true));
+      return jsonEncode({'ok': true, 'A': codes.a, 'B': codes.b, 'V': codes.v});
+    } catch (error) {
+      return jsonEncode({'error': error.toString().replaceFirst('FormatException: ', '')});
+    }
+  }
+
+  Future<String> _recoverEstimateFromFile(Map<String, dynamic> args) async {
+    final file = _sessionFile(args);
+    if (file == null) return jsonEncode({'error': 'Attach an estimate PDF first'});
+    final bytes = await _sessionBytes(file);
+    if (bytes == null || bytes.isEmpty) {
+      return jsonEncode({'error': 'Could not read ${file.name}. Attach the PDF again.'});
+    }
+    final result = await EstimatePdfRecovery().restoreBytes(
+      bytes,
+      catalog: catalogTools.catalog,
+      fileName: file.name,
+    );
+    catalogTools.draft = result.draft;
+    await actions?.onOpenQuotation?.call(result.draft);
+    await _changed();
+    return jsonEncode({
+      'ok': true,
+      'skipped': result.skipped,
+      'client': result.client.name,
+      'estimateId': result.draft.id,
+      'project': result.draft.project,
+      'grandTotal': result.draft.totals.grandTotal,
+    });
+  }
+
+  AgentAttachment? _sessionFile(Map<String, dynamic> args) {
+    final found = AgentSessionStore.instance.findDocument(
+      id: args['fileId']?.toString() ?? args['id']?.toString(),
+      name: args['fileName']?.toString() ?? args['name']?.toString(),
+    );
+    if (found != null) return found;
+    final docs = AgentSessionStore.instance.documents;
+    return docs.isEmpty ? null : docs.first;
+  }
+
+  Future<Uint8List?> _sessionBytes(AgentAttachment file) => sessionFileBytes(file);
+
+  Future<EstimateDraft?> _findDraft({String? id, String? client}) async {
+    final idNeedle = id?.trim() ?? '';
+    final nameNeedle = client?.trim().toLowerCase() ?? '';
+    final list = await _drafts.list();
+    if (idNeedle.isNotEmpty) {
+      for (final draft in list) {
+        if (draft.id == idNeedle) return draft;
+      }
+      if (catalogTools.draft?.id == idNeedle) return catalogTools.draft;
+    }
+    if (nameNeedle.isNotEmpty) {
+      for (final draft in list) {
+        if (draft.client.toLowerCase() == nameNeedle) return draft;
+      }
+      for (final draft in list) {
+        if (draft.client.toLowerCase().contains(nameNeedle) ||
+            draft.project.toLowerCase().contains(nameNeedle)) {
+          return draft;
+        }
+      }
+    }
+    return catalogTools.draft;
   }
 
   Future<RealtyProject?> _findRealtyProject({String? id, String? name}) async {

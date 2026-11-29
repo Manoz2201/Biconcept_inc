@@ -61,6 +61,53 @@ void main() {
     expect(restored.totals.grandTotal, 18250);
   });
 
+  test('estimate discount toggles between percent and amount before GST', () {
+    final draft = EstimateDraft(
+      client: 'Test',
+      gstPercent: 18,
+      hvacGstPercent: 28,
+      lines: [
+        EstimateLine(
+          id: 'a',
+          workTypeId: 'wt_flooring',
+          workType: 'Flooring',
+          serialNo: 3,
+          scopeId: 'ws_tile',
+          name: 'Tiles',
+          description: 'vitrified',
+          unit: 'sqft',
+          quantity: 100,
+          quantityConfirmed: true,
+          unitRate: 150,
+        ),
+      ],
+    );
+    expect(draft.totals.grossSubtotal, 15000);
+    draft.setDiscountValue(10);
+    expect(draft.discountKind, EstimateDiscountKind.percent);
+    expect(draft.totals.discountAmount, 1500);
+    expect(draft.totals.subtotal, 13500);
+    expect(draft.totals.gst18, 2430);
+    expect(draft.totals.grandTotal, 15930);
+
+    draft.setDiscountKind(EstimateDiscountKind.amount);
+    expect(draft.discountKind, EstimateDiscountKind.amount);
+    expect(draft.discountValue, 1500);
+    draft.setDiscountValue(3000);
+    expect(draft.totals.discountPercent, 20);
+    expect(draft.totals.subtotal, 12000);
+    expect(draft.totals.gst18, 2160);
+    expect(draft.totals.grandTotal, 14160);
+
+    final restored = EstimateDraft.fromJson(draft.toJson());
+    expect(restored.discountKind, EstimateDiscountKind.amount);
+    expect(restored.discountValue, 3000);
+    expect(restored.totals.grandTotal, 14160);
+
+    draft.setIncludeGst(false);
+    expect(draft.totals.grandTotal, 12000);
+  });
+
   test('status aliases map final and complete correctly', () {
     expect(EstimateStatus.fromName('final').label, 'Finalized');
     expect(EstimateStatus.fromName('completed').label, 'Completed');

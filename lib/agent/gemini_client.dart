@@ -11,7 +11,6 @@ const kGeminiFallbackModels = [
   'gemini-3.6-flash',
   'gemini-3.8-flash',
   'gemini-3.1-flash-lite',
-  'gemini-4-hydrogen',
 ];
 const kGeminiHost = 'generativelanguage.googleapis.com';
 
@@ -43,6 +42,25 @@ class GeminiException implements Exception {
   String toString() => message;
 }
 
+bool geminiLooksOffline(Object error) {
+  final text = error.toString().toLowerCase();
+  return text.contains('failed host lookup') ||
+      text.contains('no address associated') ||
+      text.contains('socketexception') ||
+      text.contains('network is unreachable') ||
+      text.contains('connection failed') ||
+      text.contains('connection reset') ||
+      text.contains('clientexception') ||
+      text.contains('failed host lookup');
+}
+
+String geminiUserFacingError(Object error) {
+  if (geminiLooksOffline(error)) {
+    return 'Could not reach Gemini. Check Wi-Fi or mobile data and try again.';
+  }
+  return 'Could not reach Gemini.';
+}
+
 class GeminiPingResult {
   const GeminiPingResult({required this.message, this.resolvedModel});
   final String message;
@@ -51,16 +69,99 @@ class GeminiPingResult {
 }
 
 class GeminiFunctionCall {
-  const GeminiFunctionCall({required this.name, this.args = const {}});
+  const GeminiFunctionCall({
+    required this.name,
+    this.args = const {},
+    this.thoughtSignature = '',
+  });
   final String name;
   final Map<String, dynamic> args;
+  final String thoughtSignature;
 }
 
 class GeminiTurn {
-  const GeminiTurn({this.text = '', this.functionCalls = const []});
+  const GeminiTurn({
+    this.text = '',
+    this.functionCalls = const [],
+    this.modelParts = const [],
+  });
   final String text;
   final List<GeminiFunctionCall> functionCalls;
+  final List<Map<String, dynamic>> modelParts;
   bool get hasFunctionCalls => functionCalls.isNotEmpty;
+
+  /// Model content to send back on the next generateContent call.
+  List<Map<String, dynamic>> historyParts() {
+    if (modelParts.isNotEmpty) return modelParts;
+    return [
+      if (text.trim().isNotEmpty) {'text': text.trim()},
+      for (var i = 0; i < functionCalls.length; i++)
+        geminiFunctionCallPart(functionCalls[i], requireSignature: i == 0),
+    ];
+  }
+
+  factory GeminiTurn.fromResponse(Map<String, dynamic> body) {
+    final candidates = body['candidates'];
+    if (candidates is! List || candidates.isEmpty) return const GeminiTurn();
+    final first = candidates.first;
+    if (first is! Map) return const GeminiTurn();
+    final content = first['content'];
+    if (content is! Map) return const GeminiTurn();
+    final parts = content['parts'];
+    if (parts is! List) return const GeminiTurn();
+    final buffer = StringBuffer();
+    final calls = <GeminiFunctionCall>[];
+    final modelParts = <Map<String, dynamic>>[];
+    for (final part in parts) {
+      if (part is! Map) continue;
+      final map = Map<String, dynamic>.from(part);
+      modelParts.add(map);
+      if (map['thought'] == true) continue;
+      if (map['text'] != null) buffer.write(map['text']);
+      final call = map['functionCall'] ?? map['function_call'];
+      if (call is Map) {
+        final name = call['name']?.toString().trim() ?? '';
+        if (name.isEmpty) continue;
+        final rawArgs = call['args'];
+        calls.add(
+          GeminiFunctionCall(
+            name: name,
+            args: rawArgs is Map ? Map<String, dynamic>.from(rawArgs) : const {},
+            thoughtSignature: geminiThoughtSignature(map),
+          ),
+        );
+      }
+    }
+    return GeminiTurn(
+      text: buffer.toString().trim(),
+      functionCalls: calls,
+      modelParts: modelParts,
+    );
+  }
+}
+
+String geminiThoughtSignature(Map<String, dynamic> part) {
+  final value = part['thoughtSignature'] ?? part['thought_signature'];
+  return value?.toString() ?? '';
+}
+
+Map<String, dynamic> geminiFunctionCallPart(
+  GeminiFunctionCall call, {
+  required bool requireSignature,
+}) {
+  final part = <String, dynamic>{
+    'functionCall': {
+      'name': call.name,
+      'args': call.args,
+    },
+  };
+  final signature = call.thoughtSignature.trim();
+  if (signature.isNotEmpty) {
+    part['thoughtSignature'] = signature;
+  } else if (requireSignature) {
+    part['thoughtSignature'] = 'skip_thought_signature_validator';
+  }
+  return part;
 }
 
 class GeminiImagePart {
@@ -86,6 +187,7 @@ class GeminiClient {
     List<GeminiImagePart> images = const [],
     bool json = true,
     Duration timeout = const Duration(seconds: 120),
+    int maxOutputTokens = 8192,
   }) async {
     final key = apiKey.trim();
     if (key.isEmpty) {
@@ -104,9 +206,13 @@ class GeminiClient {
           images: images,
           json: json,
           timeout: timeout,
+          maxOutputTokens: maxOutputTokens,
         );
       } catch (error) {
         lastError = error;
+        if (geminiLooksOffline(error)) {
+          throw GeminiException(geminiUserFacingError(error));
+        }
         if (!_isRetryable(error)) rethrow;
       }
     }
@@ -116,9 +222,10 @@ class GeminiClient {
   Future<GeminiTurn> generateTurn({
     required List<Map<String, dynamic>> contents,
     List<Map<String, dynamic>> functionDeclarations = const [],
+    List<GeminiImagePart> images = const [],
     String system = '',
-    Duration timeout = const Duration(seconds: 90),
-    int maxOutputTokens = 4096,
+    Duration timeout = const Duration(seconds: 120),
+    int maxOutputTokens = 8192,
   }) async {
     final key = apiKey.trim();
     if (key.isEmpty) {
@@ -136,12 +243,16 @@ class GeminiClient {
           modelId: id,
           contents: contents,
           functionDeclarations: functionDeclarations,
+          images: images,
           system: system,
           timeout: timeout,
           maxOutputTokens: maxOutputTokens,
         );
       } catch (error) {
         lastError = error;
+        if (geminiLooksOffline(error)) {
+          throw GeminiException(geminiUserFacingError(error));
+        }
         if (!_isRetryable(error)) rethrow;
       }
     }
@@ -194,14 +305,13 @@ class GeminiClient {
       scheme: 'https',
       host: kGeminiHost,
       pathSegments: ['v1beta', 'models'],
-      queryParameters: {'key': apiKey.trim()},
     );
     try {
-      final response = await _http.get(uri, headers: {'Accept': 'application/json'}).timeout(const Duration(seconds: 12));
-      if (response.statusCode == 401 || response.statusCode == 403) {
+      final response = await _http.get(uri, headers: _headers(json: false)).timeout(const Duration(seconds: 12));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
         throw GeminiException(_httpMessage(response.statusCode, 'models', response.body));
       }
-      return response.statusCode >= 200 && response.statusCode < 300;
+      return true;
     } on GeminiException {
       rethrow;
     } catch (_) {
@@ -217,12 +327,7 @@ class GeminiClient {
     required Duration timeout,
     int maxOutputTokens = 8192,
   }) async {
-    final uri = Uri(
-      scheme: 'https',
-      host: kGeminiHost,
-      pathSegments: ['v1beta', 'models', '$modelId:generateContent'],
-      queryParameters: {'key': apiKey.trim()},
-    );
+    final uri = _generateUri(modelId);
     final parts = <Map<String, dynamic>>[
       {'text': prompt},
       for (final image in images)
@@ -236,7 +341,7 @@ class GeminiClient {
     Future<http.Response> send({required bool includeThinking}) {
       return _http.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({
           'contents': [
             {'role': 'user', 'parts': parts},
@@ -261,7 +366,7 @@ class GeminiClient {
       throw GeminiException('Gemini timed out ($modelId).');
     } catch (error) {
       if (error is GeminiException) rethrow;
-      throw GeminiException('Could not reach Gemini: $error');
+      throw GeminiException(geminiUserFacingError(error));
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw GeminiException(_httpMessage(response.statusCode, modelId, response.body));
@@ -277,17 +382,16 @@ class GeminiClient {
     required String modelId,
     required List<Map<String, dynamic>> contents,
     required List<Map<String, dynamic>> functionDeclarations,
+    required List<GeminiImagePart> images,
     required String system,
     required Duration timeout,
     required int maxOutputTokens,
   }) async {
-    final uri = Uri(
-      scheme: 'https',
-      host: kGeminiHost,
-      pathSegments: ['v1beta', 'models', '$modelId:generateContent'],
-      queryParameters: {'key': apiKey.trim()},
-    );
-    Map<String, dynamic> body({required bool includeThinking}) {
+    final uri = _generateUri(modelId);
+    Map<String, dynamic> body({
+      required bool includeThinking,
+      required List<GeminiImagePart> sendImages,
+    }) {
       return {
         if (system.trim().isNotEmpty)
           'systemInstruction': {
@@ -295,7 +399,7 @@ class GeminiClient {
               {'text': system.trim()},
             ],
           },
-        'contents': contents,
+        'contents': _contentsWithImages(contents, sendImages),
         'generationConfig': {
           'temperature': 0.2,
           'maxOutputTokens': maxOutputTokens,
@@ -308,70 +412,72 @@ class GeminiClient {
       };
     }
 
+    Future<http.Response> send({
+      required bool includeThinking,
+      required List<GeminiImagePart> sendImages,
+    }) {
+      return _http.post(
+        uri,
+        headers: _headers(),
+        body: jsonEncode(body(includeThinking: includeThinking, sendImages: sendImages)),
+      );
+    }
+
     late http.Response response;
     try {
-      response = await _http
-          .post(
-            uri,
-            headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
-            body: jsonEncode(body(includeThinking: true)),
-          )
-          .timeout(timeout);
+      response = await send(includeThinking: true, sendImages: images).timeout(timeout);
       if (response.statusCode == 400) {
-        response = await _http
-            .post(
-              uri,
-              headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
-              body: jsonEncode(body(includeThinking: false)),
-            )
-            .timeout(timeout);
+        response = await send(includeThinking: false, sendImages: images).timeout(timeout);
+      }
+      if (response.statusCode == 400 && images.isNotEmpty) {
+        response = await send(includeThinking: true, sendImages: const []).timeout(timeout);
+        if (response.statusCode == 400) {
+          response = await send(includeThinking: false, sendImages: const []).timeout(timeout);
+        }
       }
     } on TimeoutException {
       throw GeminiException('Gemini timed out ($modelId).');
     } catch (error) {
       if (error is GeminiException) rethrow;
-      throw GeminiException('Could not reach Gemini: $error');
+      throw GeminiException(geminiUserFacingError(error));
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw GeminiException(_httpMessage(response.statusCode, modelId, response.body));
     }
     final decoded = jsonDecode(response.body);
     if (decoded is! Map) throw GeminiException('Gemini returned an unexpected payload.');
-    final turn = _turnFrom(Map<String, dynamic>.from(decoded));
-    if (turn.text.trim().isEmpty && turn.functionCalls.isEmpty) {
+    final turn = GeminiTurn.fromResponse(Map<String, dynamic>.from(decoded));
+    if (turn.text.trim().isEmpty && !turn.hasFunctionCalls) {
       throw GeminiException('Gemini returned no text ($modelId).');
     }
     return turn;
   }
 
-  GeminiTurn _turnFrom(Map<String, dynamic> body) {
-    final candidates = body['candidates'];
-    if (candidates is! List || candidates.isEmpty) return const GeminiTurn();
-    final first = candidates.first;
-    if (first is! Map) return const GeminiTurn();
-    final content = first['content'];
-    if (content is! Map) return const GeminiTurn();
-    final parts = content['parts'];
-    if (parts is! List) return const GeminiTurn();
-    final buffer = StringBuffer();
-    final calls = <GeminiFunctionCall>[];
-    for (final part in parts) {
-      if (part is! Map) continue;
-      if (part['text'] != null) buffer.write(part['text']);
-      final call = part['functionCall'];
-      if (call is Map) {
-        final name = call['name']?.toString().trim() ?? '';
-        if (name.isEmpty) continue;
-        final rawArgs = call['args'];
-        calls.add(
-          GeminiFunctionCall(
-            name: name,
-            args: rawArgs is Map ? Map<String, dynamic>.from(rawArgs) : const {},
-          ),
-        );
-      }
+  List<Map<String, dynamic>> _contentsWithImages(
+    List<Map<String, dynamic>> contents,
+    List<GeminiImagePart> images,
+  ) {
+    if (images.isEmpty) return contents;
+    final copy = [for (final item in contents) Map<String, dynamic>.from(item)];
+    for (var i = copy.length - 1; i >= 0; i--) {
+      if (copy[i]['role'] != 'user') continue;
+      final existing = copy[i]['parts'];
+      copy[i] = {
+        ...copy[i],
+        'parts': <dynamic>[
+          if (existing is List) ...existing,
+          for (final image in images)
+            {
+              'inlineData': {
+                'mimeType': image.mimeType,
+                'data': base64Encode(image.bytes),
+              },
+            },
+        ],
+      };
+      break;
     }
-    return GeminiTurn(text: buffer.toString().trim(), functionCalls: calls);
+    return copy;
   }
 
   Map<String, dynamic> _thinkingConfig(String modelId) {
@@ -426,7 +532,11 @@ class GeminiClient {
   }
 
   bool _isRetryable(Object error) {
+    if (geminiLooksOffline(error)) return false;
     final text = error.toString().toLowerCase();
+    if (text.contains('thought_signature') || text.contains('thoughtsignature')) {
+      return false;
+    }
     return text.contains('http 404') ||
         text.contains('http 400') ||
         text.contains('http 429') ||
@@ -436,8 +546,23 @@ class GeminiClient {
         text.contains('no longer available') ||
         text.contains('timed out') ||
         text.contains('timeout') ||
-        text.contains('could not reach') ||
         text.contains('returned no text');
+  }
+
+  Uri _generateUri(String modelId) {
+    return Uri(
+      scheme: 'https',
+      host: kGeminiHost,
+      pathSegments: ['v1beta', 'models', '$modelId:generateContent'],
+    );
+  }
+
+  Map<String, String> _headers({bool json = true}) {
+    return {
+      if (json) 'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'x-goog-api-key': apiKey.trim(),
+    };
   }
 
   void close() => _http.close();

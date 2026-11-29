@@ -28,6 +28,28 @@ List<PdfTextRun> extractPdfTextRuns(Uint8List bytes) {
   return runs;
 }
 
+/// Painting-order text, page by page. Letterheads on page 2+ are stripped so
+/// table rows that wrap across pages stay in reading sequence.
+String extractPdfReadingText(Uint8List bytes) {
+  final pages = <String>[];
+  for (final stream in _decodeContentStreams(bytes)) {
+    final runs = _parseContent(stream);
+    if (runs.isEmpty) continue;
+    pages.add(runs.map((run) => run.text).join(' '));
+  }
+  if (pages.isEmpty) return '';
+  final buffer = StringBuffer(pages.first);
+  final letterhead = RegExp(
+    r'^INTERIOR\s+ESTIMATE\s+CLIENT:.*?Page\s+\d+\s+of\s+\d+\s*',
+    caseSensitive: false,
+  );
+  for (var i = 1; i < pages.length; i++) {
+    buffer.write(' ');
+    buffer.write(pages[i].replaceFirst(letterhead, ''));
+  }
+  return buffer.toString().replaceAll(RegExp(r'[ \t]+'), ' ').trim();
+}
+
 List<PdfTextLine> clusterPdfTextLines(List<PdfTextRun> runs, {double tolerance = 2.4}) {
   if (runs.isEmpty) return const [];
   final sorted = [...runs]..sort((a, b) {
@@ -52,9 +74,7 @@ List<PdfTextLine> clusterPdfTextLines(List<PdfTextRun> runs, {double tolerance =
   return lines;
 }
 
-String extractPdfPlainText(Uint8List bytes) {
-  return clusterPdfTextLines(extractPdfTextRuns(bytes)).map((line) => line.text).join('\n');
-}
+String extractPdfPlainText(Uint8List bytes) => extractPdfReadingText(bytes);
 
 PdfTextLine _lineFrom(List<PdfTextRun> bucket, double y) {
   bucket.sort((a, b) => a.x.compareTo(b.x));
@@ -83,11 +103,7 @@ List<String> _decodeContentStreams(Uint8List bytes) {
       payload = payload.sublist(0, payload.length - 1);
     }
     final inflated = _maybeInflate(dict, payload);
-    if (inflated.contains('BT') ||
-        inflated.contains('Tj') ||
-        inflated.contains('TJ') ||
-        inflated.contains('CLIENT') ||
-        inflated.contains('PROJECT')) {
+    if (_looksLikeTextContent(inflated)) {
       decoded.add(inflated);
     }
     i = end + 9;
@@ -112,6 +128,19 @@ bool _looksZlib(Uint8List payload) {
   return payload.length > 2 && payload[0] == 0x78 && (payload[1] == 0x01 || payload[1] == 0x9c || payload[1] == 0xda);
 }
 
+bool _looksLikeTextContent(String inflated) {
+  if (inflated.length > 400000) return false;
+  if (!inflated.contains('BT')) return false;
+  if (!inflated.contains('TJ') && !inflated.contains('Tj') && !inflated.contains(" '")) return false;
+  final n = inflated.length < 2500 ? inflated.length : 2500;
+  var printable = 0;
+  for (var i = 0; i < n; i++) {
+    final c = inflated.codeUnitAt(i);
+    if (c == 9 || c == 10 || c == 13 || (c >= 32 && c < 127)) printable++;
+  }
+  return printable / n > 0.55;
+}
+
 List<PdfTextRun> _parseContent(String content) {
   final tokens = _tokenize(content);
   final runs = <PdfTextRun>[];
@@ -123,6 +152,9 @@ List<PdfTextRun> _parseContent(String content) {
 
   void flushOperator(String op) {
     switch (op) {
+      case 'BT':
+        x = 0;
+        y = 0;
       case 'Tm':
         if (stack.length >= 6) {
           x = _asDouble(stack[stack.length - 2]);

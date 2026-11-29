@@ -197,6 +197,22 @@ class CatalogTools {
               'description':
                   'If false, quoted total excludes GST and a transparency note is added for the client',
             },
+            'discountKind': {
+              'type': 'string',
+              'description': 'percent or amount — how the estimate-level discount is entered',
+            },
+            'discountValue': {
+              'type': 'number',
+              'description': 'Discount percent (0-100) or rupee amount, matching discountKind',
+            },
+            'discountPercent': {
+              'type': 'number',
+              'description': 'Shortcut: apply an estimate-level percent discount',
+            },
+            'discountAmount': {
+              'type': 'number',
+              'description': 'Shortcut: apply an estimate-level rupee discount',
+            },
           },
         },
       },
@@ -332,6 +348,7 @@ class CatalogTools {
     return '''
 Quotation / rate-card tools: $names.
 Never invent unit rates. Stay within minRate and maxRate when those exist. Do not compute GST yourself.
+Estimate discount: set_estimate_meta with discountPercent or discountAmount. Do not invent the discount.
 Ask which client and which work scope before create_estimate. Open or create an estimate before editing lines. After edits, mention totals from tools.
 ''';
   }
@@ -627,6 +644,20 @@ Ask which client and which work scope before create_estimate. Open or create an 
     if (args.containsKey('includeGst')) {
       item.setIncludeGst(args['includeGst'] == true);
     }
+    if (args.containsKey('discountPercent')) {
+      item.discountKind = EstimateDiscountKind.percent;
+      item.setDiscountValue((args['discountPercent'] as num?)?.toDouble() ?? 0);
+    } else if (args.containsKey('discountAmount')) {
+      item.discountKind = EstimateDiscountKind.amount;
+      item.setDiscountValue((args['discountAmount'] as num?)?.toDouble() ?? 0);
+    } else {
+      if (args.containsKey('discountKind')) {
+        item.setDiscountKind(EstimateDiscountKind.fromName(args['discountKind']?.toString()));
+      }
+      if (args.containsKey('discountValue')) {
+        item.setDiscountValue((args['discountValue'] as num?)?.toDouble() ?? 0);
+      }
+    }
     return jsonEncode({'ok': true, 'estimate': appSnapshot()});
   }
 
@@ -787,6 +818,11 @@ Ask which client and which work scope before create_estimate. Open or create an 
       'gst18': totals.gst18,
       'gst28': totals.gst28,
       'includeGst': draft!.includeGst,
+      'discountKind': draft!.discountKind.name,
+      'discountValue': draft!.discountValue,
+      'grossSubtotal': totals.grossSubtotal,
+      'discountAmount': totals.discountAmount,
+      'discountPercent': totals.discountPercent,
       'grandTotal': totals.grandTotal,
       'gstNote': draft!.includeGst ? null : draft!.gstTransparencyNote,
       'formula': 'amount = quantity * unitRate',
@@ -849,6 +885,10 @@ Ask which client and which work scope before create_estimate. Open or create an 
       'estimateType': item.estimateType,
       'carpetArea': item.carpetArea,
       'status': item.status.name,
+      'discountKind': item.discountKind.name,
+      'discountValue': item.discountValue,
+      'discountAmount': item.totals.discountAmount,
+      'discountPercent': item.totals.discountPercent,
       'grandTotal': item.totals.grandTotal,
       'termsAndConditions': item.effectiveTerms,
       'lines': [

@@ -43,7 +43,7 @@ class AppwriteCloudSettings {
   final String apiKey;
   final DateTime? lastSyncedAt;
 
-  bool get hasApiKey => apiKey.trim().isNotEmpty;
+  bool get hasApiKey => looksLikeAppwriteApiKey(apiKey);
 
   /// Project coordinates are enough. An API key is optional; logged-in users
   /// sync through the session client instead.
@@ -75,6 +75,23 @@ String normalizeAppwriteEndpoint(String raw) {
     value = value.replaceFirst(RegExp(r'/+$'), '');
   }
   return value;
+}
+
+String sanitizeAppwriteApiKey(String raw) {
+  var value = raw.trim().replaceAll(RegExp(r'\s'), '');
+  if (value.toLowerCase().startsWith('bearer ')) {
+    value = value.substring(7).trim();
+  }
+  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    value = value.substring(1, value.length - 1).trim();
+  }
+  return value;
+}
+
+/// Cloud API keys start with `standard_`. Short Gemini / Cloudflare tokens are rejected.
+bool looksLikeAppwriteApiKey(String raw) {
+  final key = sanitizeAppwriteApiKey(raw);
+  return key.startsWith('standard_') && key.length >= 40;
 }
 
 String appwriteRowId(String id) {
@@ -246,6 +263,14 @@ AppPrefsCache mergeCompanyPrefs(AppPrefsCache local, AppPrefsCache remote) {
     return value.isNotEmpty ? value : fallback.trim();
   }
 
+  String keepAppwriteKey(String primary, String fallback) {
+    final first = sanitizeAppwriteApiKey(primary);
+    final second = sanitizeAppwriteApiKey(fallback);
+    if (looksLikeAppwriteApiKey(first)) return first;
+    if (looksLikeAppwriteApiKey(second)) return second;
+    return first.isNotEmpty ? first : second;
+  }
+
   return AppPrefsCache(
     brand: newer.brand,
     companyAddress: newer.companyAddress,
@@ -265,6 +290,10 @@ AppPrefsCache mergeCompanyPrefs(AppPrefsCache local, AppPrefsCache remote) {
     githubToken: keep(newer.githubToken, older.githubToken),
     geminiApiKey: keep(newer.geminiApiKey, older.geminiApiKey),
     geminiModel: keep(newer.geminiModel, older.geminiModel),
+    appwriteApiKey: keepAppwriteKey(newer.appwriteApiKey, older.appwriteApiKey),
+    pinA: keep(newer.pinA, older.pinA),
+    pinB: keep(newer.pinB, older.pinB),
+    pinV: keep(newer.pinV, older.pinV),
     savedAt: newer.savedAt ?? older.savedAt,
   );
 }
@@ -989,7 +1018,8 @@ class AppwriteSync {
 
   String _httpHint(int status, String body, String action) {
     final hint = switch (status) {
-      401 => 'Appwrite rejected this save. Sign in, or use an API key with tables read and write.',
+      401 =>
+        'Appwrite rejected this API key. Create a Standard API key in Appwrite Console → Overview → API keys (starts with standard_) with tables read and write.',
       403 => 'Appwrite blocked this request. The API key needs tables/rows read and write. Table create can stay off because the database already exists.',
       404 => 'Database or table not found. Use database ID biconcept, or tap Sync now to create tables.',
       409 => 'A table or column already exists with that name.',

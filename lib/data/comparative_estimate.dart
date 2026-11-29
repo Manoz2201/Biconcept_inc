@@ -95,6 +95,7 @@ class ComparativeEstimate {
   double get delta => ourTotal - theirTotal;
   int get priceCount => rows.where((row) => row.verdict == CompareVerdict.priceHigh || row.verdict == CompareVerdict.priceLow).length;
   int get specCount => rows.where((row) => row.verdict == CompareVerdict.specDiff).length;
+  int get qtyCount => rows.where((row) => row.verdict == CompareVerdict.qtyDiff).length;
   int get missingCount => rows.where((row) => row.verdict == CompareVerdict.missingOurs).length;
   int get extraCount => rows.where((row) => row.verdict == CompareVerdict.extraTheirs).length;
 }
@@ -106,13 +107,17 @@ class ComparativeEstimateAgent {
     required String fileName,
     Uint8List? fileBytes,
     EstimateCatalog? catalog,
+    CompetitorMatchFocus focus = CompetitorMatchFocus.auto,
     void Function(String message)? onProgress,
   }) async {
     final heuristic = buildHeuristicComparative(
       ours: ours,
       theirs: parsed.items,
       fileName: fileName,
+      catalog: catalog,
       pageCount: parsed.pageCount,
+      focus: focus,
+      theirHeadlineTotal: parsed.discountedTotal ?? parsed.quotedTotal,
     );
     final gemini = (await SettingsStore().loadGemini()).sanitized();
     if (!gemini.isConfigured) return heuristic;
@@ -280,13 +285,15 @@ ComparativeEstimate buildHeuristicComparative({
   required String fileName,
   EstimateCatalog? catalog,
   int pageCount = 0,
+  CompetitorMatchFocus focus = CompetitorMatchFocus.auto,
+  double? theirHeadlineTotal,
 }) {
   final matcher = CompetitorCompare();
   final used = <String>{};
   final rows = <ComparativeRow>[];
   for (final item in theirs) {
     if (competitorQuoteItemLooksUnreadable(item)) continue;
-    final match = matcher.matchOurLine(ours, item, catalog);
+    final match = matcher.matchOurLine(ours, item, catalog, focus: focus);
     if (match == null) {
       rows.add(
         ComparativeRow(

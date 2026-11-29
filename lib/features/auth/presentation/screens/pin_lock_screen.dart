@@ -1,13 +1,19 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../data/pin_store.dart';
 import '../../../../models/company_profile.dart';
 import '../../../../theme/app_theme.dart';
+import '../../../../ui/widgets/app_pull_to_sync.dart';
 import '../../domain/pin_access.dart';
 import '../providers/auth_providers.dart';
+import '../widgets/pin_reset_dialog.dart';
 
 class PinLockScreen extends ConsumerStatefulWidget {
   const PinLockScreen({super.key, this.random});
@@ -26,12 +32,22 @@ class _PinLockScreenState extends ConsumerState<PinLockScreen> {
   late List<int> _keys;
   final _digits = <String>[];
   var _wrong = false;
+  var _codes = PinCodes.defaults;
+
+  bool get _inTest => !kIsWeb && Platform.environment['FLUTTER_TEST'] == 'true';
 
   @override
   void initState() {
     super.initState();
     _random = widget.random ?? Random();
     _deal();
+    if (!_inTest) unawaited(_loadPins());
+  }
+
+  Future<void> _loadPins() async {
+    final codes = await PinStore().load();
+    if (!mounted) return;
+    setState(() => _codes = codes);
   }
 
   void _deal({bool newHint = true}) {
@@ -64,9 +80,21 @@ class _PinLockScreenState extends ConsumerState<PinLockScreen> {
     });
   }
 
+  Future<void> _forgotPin() async {
+    final codes = await showPinResetDialog(context);
+    if (codes == null || !mounted) return;
+    setState(() {
+      _codes = codes;
+      _deal(newHint: true);
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('PINs reset and saved to Appwrite.')),
+    );
+  }
+
   void _submit() {
     final entered = _digits.join();
-    if (_hint.matches(entered)) {
+    if (_codes.of(_hint) == entered) {
       ref.read(sessionControllerProvider.notifier).unlock(_hint.user);
       return;
     }
@@ -85,7 +113,10 @@ class _PinLockScreenState extends ConsumerState<PinLockScreen> {
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
-            return SingleChildScrollView(
+            return AppPullToSync(
+              onSynced: _loadPins,
+              child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
               child: ConstrainedBox(
                 constraints: BoxConstraints(minHeight: constraints.maxHeight - 32, maxWidth: 360),
@@ -152,13 +183,23 @@ class _PinLockScreenState extends ConsumerState<PinLockScreen> {
                     ),
                     if (_wrong) ...[
                       const SizedBox(height: 16),
-                      Text('Wrong PIN', style: TextStyle(color: palette.error, fontSize: 14)),
+                      Text(kPinFailureMessage, style: TextStyle(color: palette.error, fontSize: 14)),
                     ],
                     const SizedBox(height: 20),
                     _keypad(palette),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: _forgotPin,
+                      child: const Text('Forgot PIN'),
+                    ),
+                    Text(
+                      'Slide down to sync PINs from Appwrite',
+                      style: TextStyle(color: AppColors.muted, fontSize: 12),
+                    ),
                     const SizedBox(height: 12),
                   ],
                 ),
+              ),
               ),
             );
           },

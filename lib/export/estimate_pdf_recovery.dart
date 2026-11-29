@@ -70,8 +70,7 @@ EstimateDraft parseEstimatePdf(
     return EstimateDraft.fromJson(payload);
   }
   return parseEstimatePdfText(
-    extractPdfPlainText(bytes),
-    runs: extractPdfTextRuns(bytes),
+    extractPdfReadingText(bytes),
     catalog: catalog,
     fileName: fileName,
   );
@@ -83,28 +82,31 @@ EstimateDraft parseEstimatePdfText(
   EstimateCatalog? catalog,
   String? fileName,
 }) {
-  final lines = clusterPdfTextLines(runs ?? const []);
-  var client = _cleanClient(_labeledValue(lines, plain, 'CLIENT')) ?? _clientFromFileName(fileName);
+  final text = _normalizePdfText(plain.isNotEmpty ? plain : _runsAsText(runs));
+  var client = _cleanClient(_field(text, 'CLIENT')) ?? _clientFromFileName(fileName);
   if (client == null || client.trim().isEmpty) {
     throw EstimatePdfImportException(
       'Could not read a client name from this PDF. Use a BiConcept estimate export.',
     );
   }
-  final project = _labeledValue(lines, plain, 'PROJECT') ?? '';
-  final date = _parseDate(_labeledValue(lines, plain, 'DATE')) ?? _dateFromFileName(fileName) ?? DateTime.now();
-  final estimateType = _estimateType(plain);
-  final gst = _gstPercent(plain, hvac: false);
-  final hvacGst = _gstPercent(plain, hvac: true);
-  final terms = _terms(plain);
-  final items = _parseLineItems(lines, catalog);
+  final project = _field(text, 'PROJECT') ?? '';
+  final date = _parseDate(_field(text, 'DATE')) ?? _dateFromFileName(fileName) ?? DateTime.now();
+  final estimateType = _estimateType(text);
+  final gst = _gstPercent(text, hvac: false);
+  final hvacGst = _gstPercent(text, hvac: true);
+  final terms = _terms(text);
+  final items = _parseLineItemsFromPlain(text, catalog);
   return EstimateDraft(
     id: 'pdf_${date.millisecondsSinceEpoch}',
     client: _titleCase(client),
     project: _titleCase(project),
     date: date,
     estimateType: estimateType,
+    companyAddress: _companyAddress(text),
+    companyPhone: _companyPhone(text),
     gstPercent: gst ?? catalog?.defaults.gstPercent ?? 18,
     hvacGstPercent: hvacGst ?? catalog?.defaults.hvacGstPercent ?? 28,
+    includeGst: !_looksGstExcluded(text),
     termsAndConditions: terms,
     lines: items,
     status: EstimateStatus.completed,
@@ -193,32 +195,58 @@ String? _cleanClient(String? value) {
   return trimmed;
 }
 
-String? _labeledValue(List<PdfTextLine> lines, String plain, String label) {
-  final prefix = '$label:';
-  for (final line in lines) {
-    final joined = line.text;
-    final index = joined.toUpperCase().indexOf(prefix);
-    if (index >= 0) {
-      final value = joined.substring(index + prefix.length).trim();
-      if (value.isNotEmpty) return value;
-    }
-    for (var i = 0; i < line.runs.length; i++) {
-      final text = line.runs[i].text.trim();
-      if (text.toUpperCase() == prefix || text.toUpperCase() == label) {
-        final rest = line.runs.skip(i + 1).map((run) => run.text).join(' ').trim();
-        if (rest.isNotEmpty) return rest;
-      }
-      if (text.toUpperCase().startsWith(prefix)) {
-        final value = text.substring(prefix.length).trim();
-        if (value.isNotEmpty) return value;
-      }
-    }
+String _normalizePdfText(String plain) {
+  return plain.replaceAll(RegExp(r'[ \t]+'), ' ').replaceAll(RegExp(r'\n+'), '\n').trim();
+}
+
+String _runsAsText(List<PdfTextRun>? runs) {
+  if (runs == null || runs.isEmpty) return '';
+  return runs.map((run) => run.text).join(' ');
+}
+
+String? _field(String plain, String label) {
+  final next = label.toUpperCase() == 'CLIENT'
+      ? 'PROJECT'
+      : label.toUpperCase() == 'PROJECT'
+          ? 'DATE'
+          : null;
+  if (next != null) {
+    final boxed = RegExp(
+      '$label:\\s*(.+?)\\s+$next:',
+      caseSensitive: false,
+      dotAll: true,
+    ).firstMatch(plain);
+    final boxedValue = boxed?.group(1)?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (boxedValue != null && boxedValue.isNotEmpty) return boxedValue;
   }
   final match = RegExp('$label:\\s*([^\\n]+)', caseSensitive: false).firstMatch(plain);
   final value = match?.group(1)?.trim();
-  if (value != null && value.isNotEmpty) return value;
-  final wrapped = RegExp('$label:\\s*\\n\\s*([^\\n]+)', caseSensitive: false).firstMatch(plain);
-  return wrapped?.group(1)?.trim();
+  if (value != null && value.isNotEmpty) {
+    final cut = value.split(RegExp(r'\s{2,}')).first.trim();
+    return cut;
+  }
+  return null;
+}
+
+String _companyAddress(String plain) {
+  final match = RegExp(
+    r'DATE:\s*\d{1,2}[/-]\d{1,2}[/-]\d{4}\s+(.+?)\s+Contact',
+    caseSensitive: false,
+  ).firstMatch(plain);
+  return match?.group(1)?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+}
+
+String _companyPhone(String plain) {
+  final match = RegExp(
+    r'Contact\s+no\.\s*:\s*(\+?\d[\d\s]+)',
+    caseSensitive: false,
+  ).firstMatch(plain);
+  return match?.group(1)?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+}
+
+bool _looksGstExcluded(String plain) {
+  final upper = plain.toUpperCase();
+  return upper.contains('EXCL. GST') || upper.contains('EXCL GST') || upper.contains('(EXCL. GST)');
 }
 
 String _estimateType(String plain) {
@@ -239,137 +267,175 @@ double? _gstPercent(String plain, {required bool hvac}) {
 
 List<String> _terms(String plain) {
   final start = plain.toUpperCase().indexOf('OTHER TERMS AND CONDITIONS');
-  if (start < 0) return const [];
-  final chunk = plain.substring(start);
-  return [
-    for (final match in RegExp(r'^\s*\d+\.\s+(.+)$', multiLine: true).allMatches(chunk))
-      match.group(1)!.trim(),
-  ];
+  if (start < 0) return <String>[];
+  var chunk = plain.substring(start).replaceFirst(
+        RegExp(r'OTHER TERMS AND CONDITIONS-?\s*', caseSensitive: false),
+        '',
+      );
+  chunk = chunk.replaceAll(RegExp(r'\bPage\s+\d+\s+of\s+\d+\b', caseSensitive: false), ' ');
+  final cleaned = <String>[];
+  for (final raw in ' $chunk'.split(RegExp(r'(?:^|\s)\d+\.\s+'))) {
+    var term = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    term = term.replaceFirst(RegExp(r'^\d+\.\s+'), '');
+    if (term.isEmpty) continue;
+    cleaned.add(term);
+  }
+  return cleaned;
 }
 
-List<EstimateLine> _parseLineItems(List<PdfTextLine> lines, EstimateCatalog? catalog) {
-  var headerIndex = -1;
-  var headers = <_Column>[];
-  for (var i = 0; i < lines.length; i++) {
-    final upper = lines[i].text.toUpperCase();
-    if (upper.contains('S.NO') && upper.contains('WORK TYPE') && upper.contains('NET PRICE')) {
-      headerIndex = i;
-      headers = _columnsFrom(lines[i]);
-      break;
-    }
+final _tableHeader = RegExp(
+  r'S\.NO\.?\s+WORK\s+TYPE\s+DESCRIPTION(?:\s+PICTUR\s*E?)?\s+UNIT\s+QTY\s+UNIT\s+RATE\s+PRICE\s+DISC\s*%\s+NET\s+PRICE',
+  caseSensitive: false,
+);
+final _totalRow = RegExp(
+  r'TOTAL\s*\(\s*\d+\s*\)\s+[\d,]+\.?\d*',
+  caseSensitive: false,
+);
+final _pageMark = RegExp(r'\bPage\s+\d+\s+of\s+\d+\b', caseSensitive: false);
+final _workTypeHeader = RegExp(
+  r'(\d{1,2})\s+([A-Z]{3,}(?:\s+(?:AND|OR|OF|FOR|&|THE|WITH|[A-Z]{3,}))*)',
+);
+final _unitAnchor = RegExp(
+  r'(lumsum|lumpsum|per\s+(?:sqft|pcs|seat|rft|mtr|step|sft|pc|nos))\s+(lumsum|lumpsum|\d[\d,]*(?:\.\d+)?)((?:\s+\d[\d,]*(?:\.\d+)?){0,4})',
+  caseSensitive: false,
+);
+final _scopeCode = RegExp(r'^([A-Z]{1,2})\s+');
+
+List<EstimateLine> _parseLineItemsFromPlain(String plain, EstimateCatalog? catalog) {
+  var body = plain;
+  final header = _tableHeader.firstMatch(plain);
+  if (header != null) {
+    body = plain.substring(header.end);
+  } else {
+    final sno = RegExp(r'S\.NO\.?', caseSensitive: false).firstMatch(plain);
+    if (sno == null) return <EstimateLine>[];
+    body = plain.substring(sno.end);
   }
-  if (headerIndex < 0 || headers.isEmpty) return _fallbackItems(lines, catalog);
+  final termsAt = body.toUpperCase().indexOf('OTHER TERMS AND CONDITIONS');
+  if (termsAt >= 0) body = body.substring(0, termsAt);
+  body = body.replaceAll(_pageMark, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
 
   String? workType;
-  int serial = 1;
-  String? area;
-  String? areaCode;
+  var serial = 1;
   final items = <EstimateLine>[];
+  var cursor = 0;
   var lineIndex = 0;
-  for (var i = headerIndex + 1; i < lines.length; i++) {
-    final line = lines[i];
-    final text = line.text.trim();
-    if (text.isEmpty) continue;
-    final upper = text.toUpperCase();
-    if (upper.startsWith('OTHER TERMS') || upper.startsWith('PAGE ')) break;
-    if (upper.startsWith('GRAND TOTAL') || upper.startsWith('TOTAL PROJECT')) continue;
-    if (RegExp(r'^TOTAL\s*\(', caseSensitive: false).hasMatch(upper)) continue;
 
-    final cells = _cellsFor(line.runs, headers);
-    final sno = (cells['S.NO.'] ?? cells['S.NO'] ?? '').trim();
-    final typeOrName = (cells['WORK TYPE'] ?? '').trim();
-    final description = (cells['DESCRIPTION'] ?? '').trim();
-    final unit = (cells['UNIT'] ?? '').trim();
-    final qty = (cells['QTY'] ?? '').trim();
-    final rate = (cells['UNIT RATE'] ?? '').trim();
-    final disc = (cells['DISC %'] ?? cells['DISC%'] ?? '').trim();
-    final numericTail = qty.isNotEmpty || rate.isNotEmpty || unit.isNotEmpty;
+  while (cursor < body.length) {
+    final rest = body.substring(cursor).trimLeft();
+    final skipped = body.length - cursor - rest.length;
+    cursor += skipped;
+    if (rest.isEmpty) break;
 
-    if (!numericTail && typeOrName.isNotEmpty) {
-      if (RegExp(r'^\d+$').hasMatch(sno)) {
-        workType = typeOrName;
-        serial = int.tryParse(sno) ?? serial;
-        area = null;
-        areaCode = null;
-        continue;
-      }
-      if (sno.isNotEmpty) {
-        area = typeOrName;
-        areaCode = sno;
+    final total = _totalRow.matchAsPrefix(rest);
+    if (total != null) {
+      cursor += total.end;
+      continue;
+    }
+
+    final typeMatch = _workTypeHeader.matchAsPrefix(rest);
+    if (typeMatch != null) {
+      final afterType = rest.substring(typeMatch.end);
+      if (_scopeCode.hasMatch(afterType.trimLeft()) || _unitAnchor.hasMatch(afterType) || afterType.trim().isEmpty) {
+        serial = int.tryParse(typeMatch.group(1)!) ?? serial;
+        workType = typeMatch.group(2)!.replaceAll(RegExp(r'\s+'), ' ').trim();
+        cursor += typeMatch.end;
         continue;
       }
     }
-    if (!numericTail) continue;
 
-    final type = _matchWorkType(catalog, workType ?? typeOrName);
-    final scope = _matchScope(type, typeOrName);
-    final parsedUnit = _parseUnit(unit);
-    final parsedQty = _parseQty(qty);
+    final unitMatch = _firstUnitAnchor(rest);
+    if (unitMatch == null) break;
+
+    var prefix = rest.substring(0, unitMatch.start).trim();
+    prefix = prefix.replaceFirst(RegExp(r'^TOTAL\s*\(\s*\d+\s*\)\s+[\d,]+\.?\d*\s*', caseSensitive: false), '');
+    final typeInPrefix = _workTypeHeader.matchAsPrefix(prefix);
+    if (typeInPrefix != null) {
+      serial = int.tryParse(typeInPrefix.group(1)!) ?? serial;
+      workType = typeInPrefix.group(2)!.replaceAll(RegExp(r'\s+'), ' ').trim();
+      prefix = prefix.substring(typeInPrefix.end).trim();
+    }
+
+    final codeMatch = _scopeCode.firstMatch(prefix);
+    final code = codeMatch?.group(1);
+    final rawName = (codeMatch == null ? prefix : prefix.substring(codeMatch.end)).replaceAll(RegExp(r'\s+'), ' ').trim();
+    final split = _splitNameDescription(rawName);
+
+    final unit = _parseUnit(unitMatch.group(1)!);
+    final qty = _parseQty(unitMatch.group(2)!);
+    final trailing = [
+      for (final token in unitMatch.group(3)!.trim().split(RegExp(r'\s+')))
+        if (token.isNotEmpty) token,
+    ];
+    double? rate;
+    var disc = 0.0;
+    if (trailing.length >= 4) {
+      rate = parseNumber(trailing[0]);
+      disc = parseNumber(trailing[2]) ?? 0;
+    } else if (trailing.isNotEmpty) {
+      rate = parseNumber(trailing[0]);
+    }
+
+    final type = _matchWorkType(catalog, workType ?? rawName);
+    final scope = _matchScope(type, split.$1);
     items.add(
       EstimateLine(
         id: 'pdf_line_${lineIndex++}',
         workTypeId: type?.id ?? (workType == null ? '' : 'name:${workType.toLowerCase()}'),
-        workType: type?.name ?? workType ?? typeOrName,
+        workType: type?.name ?? _titleCase(workType ?? split.$1),
         serialNo: type?.serialNo ?? serial,
-        scopeId: scope?.id ?? catalogSlug(typeOrName),
-        workScopeCode: sno.isEmpty ? null : sno,
-        name: typeOrName,
-        description: description,
-        unit: parsedUnit,
-        area: area,
-        areaCode: areaCode,
-        quantity: parsedQty,
-        suggestedQuantity: parsedQty,
-        quantityConfirmed: parsedQty != null,
-        unitRate: parseNumber(rate),
-        discountPercent: parseNumber(disc) ?? 0,
+        scopeId: scope?.id ?? catalogSlug(split.$1),
+        workScopeCode: code,
+        name: split.$1,
+        description: split.$2,
+        unit: unit,
+        quantity: qty,
+        suggestedQuantity: qty,
+        quantityConfirmed: qty != null,
+        unitRate: rate,
+        discountPercent: disc,
         source: LineSource.user,
         custom: scope == null,
       ),
     );
+    cursor += unitMatch.end;
   }
   return items;
 }
 
-List<EstimateLine> _fallbackItems(List<PdfTextLine> lines, EstimateCatalog? catalog) {
-  return const [];
-}
-
-class _Column {
-  const _Column(this.name, this.x);
-  final String name;
-  final double x;
-}
-
-List<_Column> _columnsFrom(PdfTextLine header) {
-  return [
-    for (final run in header.runs)
-      if (run.text.trim().isNotEmpty) _Column(run.text.trim().toUpperCase(), run.x),
-  ];
-}
-
-Map<String, String> _cellsFor(List<PdfTextRun> runs, List<_Column> headers) {
-  final cells = {for (final col in headers) col.name: ''};
-  if (headers.isEmpty) return cells;
-  for (final run in runs) {
-    final text = run.text.trim();
-    if (text.isEmpty) continue;
-    var chosen = headers.first;
-    for (final col in headers) {
-      if (col.x <= run.x + 6) chosen = col;
-    }
-    final current = cells[chosen.name] ?? '';
-    cells[chosen.name] = current.isEmpty ? text : '$current $text';
+RegExpMatch? _firstUnitAnchor(String text) {
+  for (final match in _unitAnchor.allMatches(text)) {
+    return match;
   }
-  return cells;
+  return null;
+}
+
+(String, String) _splitNameDescription(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return ('', '');
+  final paren = RegExp(r'^(.*?\)\s*)(.+)$').firstMatch(trimmed);
+  if (paren != null) {
+    final title = paren.group(1)!.trim();
+    final rest = paren.group(2)!.trim();
+    if (title.length >= 8 && rest.length >= 8) return (title, rest);
+  }
+  final providing = RegExp(
+    r'^(.*?)\s+((?:providing|provided|make\s*-|made of)\b.+)$',
+    caseSensitive: false,
+  ).firstMatch(trimmed);
+  if (providing != null) {
+    return (providing.group(1)!.trim(), providing.group(2)!.trim());
+  }
+  return (trimmed, '');
 }
 
 WorkTypeSummary? _matchWorkType(EstimateCatalog? catalog, String name) {
   if (catalog == null) return null;
-  final needle = name.trim().toLowerCase();
+  final needle = name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
   if (needle.isEmpty) return null;
   for (final type in catalog.workTypes) {
-    if (type.name.toLowerCase() == needle) return type;
+    final candidate = type.name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (candidate == needle) return type;
   }
   return null;
 }
@@ -429,8 +495,28 @@ String _titleCase(String value) {
   final trimmed = value.trim();
   if (trimmed.isEmpty) return trimmed;
   if (trimmed != trimmed.toUpperCase()) return trimmed;
-  return trimmed.toLowerCase().split(RegExp(r'\s+')).map((word) {
-    if (word.isEmpty) return word;
-    return '${word[0].toUpperCase()}${word.substring(1)}';
-  }).join(' ');
+  const keep = {'hvac', 'pop', 'ahu', 'led', 'mcb', 'gi', 'ms', 'pvc', 'isi'};
+  const small = {'and', 'or', 'of', 'for', 'the', 'with'};
+  final words = trimmed.split(RegExp(r'\s+'));
+  return [
+    for (var i = 0; i < words.length; i++)
+      _titleCaseWord(words[i], first: i == 0, keep: keep, small: small),
+  ].join(' ');
+}
+
+String _titleCaseWord(
+  String word, {
+  required bool first,
+  required Set<String> keep,
+  required Set<String> small,
+}) {
+  final match = RegExp(r'^([^A-Za-z]*)([A-Za-z]+)(.*)$').firstMatch(word);
+  if (match == null) return word;
+  final core = match.group(2)!.toLowerCase();
+  final cased = keep.contains(core)
+      ? core.toUpperCase()
+      : (!first && small.contains(core))
+          ? core
+          : '${core[0].toUpperCase()}${core.substring(1)}';
+  return '${match.group(1)}$cased${match.group(3)}';
 }

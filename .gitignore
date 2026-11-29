@@ -47,5 +47,8 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
+# Inno Setup compiled installers
+/installer/output/
+
 # Appwrite function secrets (set from GitHub Actions, never commit)
 functions/**/.env

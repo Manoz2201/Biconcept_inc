@@ -4,6 +4,7 @@ import '../models/estimate_models.dart';
 import '../theme/app_theme.dart';
 import '../util/format.dart';
 import 'catalog_forms.dart';
+import 'widgets/app_pull_to_sync.dart';
 
 class RateCardPage extends StatefulWidget {
   const RateCardPage({
@@ -65,7 +66,8 @@ class _RateCardPageState extends State<RateCardPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: CustomScrollView(
+          child: AppPullToSync(
+            child: CustomScrollView(
             slivers: [
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(pad, compact ? 4 : 8, pad, 0),
@@ -90,6 +92,7 @@ class _RateCardPageState extends State<RateCardPage> {
                 ),
               ),
             ],
+          ),
           ),
         ),
       ],

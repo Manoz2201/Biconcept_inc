@@ -56,6 +56,8 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
   String? _estimateLogoFileId;
   final _hScroll = ScrollController();
   final _agentKey = GlobalKey<CollapsibleAgentPanelState>();
+  final _discountFocus = FocusNode();
+  late final TextEditingController _estimateDiscount;
 
   EstimateDraft get draft => widget.draft;
   EstimateCatalog get catalog => widget.catalog;
@@ -75,7 +77,13 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
     draft.normalizeScopeSeries();
     _offlineAgent = EstimateAgent(catalog: catalog, draft: draft);
     draft.addListener(_onChanged);
+    _estimateDiscount = TextEditingController(text: _discountFieldText());
     _loadCompanyAddress();
+  }
+
+  String _discountFieldText() {
+    if (draft.discountValue == 0) return '';
+    return formatQty(draft.discountValue);
   }
 
   Future<void> _loadCompanyAddress() async {
@@ -104,6 +112,8 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
   void dispose() {
     draft.removeListener(_onChanged);
     draft.dispose();
+    _discountFocus.dispose();
+    _estimateDiscount.dispose();
     _hScroll.dispose();
     for (final editor in _editors.values) {
       editor.dispose();
@@ -115,6 +125,10 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
     _pruneEditors();
     for (final line in draft.lines) {
       _editorFor(line).syncFrom(line);
+    }
+    if (!_discountFocus.hasFocus) {
+      final next = _discountFieldText();
+      if (_estimateDiscount.text != next) _estimateDiscount.text = next;
     }
     setState(() {});
   }
@@ -594,7 +608,19 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
           style: TextStyle(color: AppColors.muted, fontSize: 11),
         ),
         const SizedBox(height: 12),
-        _moneyRow('Subtotal', inr(totals.subtotal)),
+        _discountEditor(totals),
+        const SizedBox(height: 12),
+        _moneyRow('Subtotal', inr(totals.grossSubtotal == 0 ? totals.subtotal : totals.grossSubtotal)),
+        if (totals.hasDiscount) ...[
+          const SizedBox(height: 8),
+          _moneyRow(
+            'Discount',
+            '- ${inr(totals.discountAmount)}',
+            badge: '${formatQty(totals.discountPercent)}%',
+          ),
+          const SizedBox(height: 8),
+          _moneyRow('After discount', inr(totals.subtotal)),
+        ],
         if (draft.includeGst) ...[
           const SizedBox(height: 8),
           _moneyRow(
@@ -676,6 +702,56 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _discountEditor(EstimateTotals totals) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('Estimate discount', style: TextStyle(color: AppColors.muted, fontSize: 13)),
+              ),
+              SegmentedButton<EstimateDiscountKind>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                segments: const [
+                  ButtonSegment(value: EstimateDiscountKind.percent, label: Text('%')),
+                  ButtonSegment(value: EstimateDiscountKind.amount, label: Text('₹')),
+                ],
+                selected: {draft.discountKind},
+                onSelectionChanged: (value) {
+                  draft.setDiscountKind(value.first);
+                  _estimateDiscount.text = _discountFieldText();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _estimateDiscount,
+            focusNode: _discountFocus,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
+            decoration: InputDecoration(
+              hintText: draft.discountKind == EstimateDiscountKind.percent ? '0' : '0',
+              suffixText: draft.discountKind == EstimateDiscountKind.percent ? '%' : '₹',
+              isDense: true,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            onChanged: (value) {
+              draft.setDiscountValue(parseNumber(value) ?? 0);
+            },
+          ),
+        ],
+      ),
     );
   }
 

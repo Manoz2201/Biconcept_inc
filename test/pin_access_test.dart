@@ -1,5 +1,8 @@
+import 'dart:io';
 import 'dart:math';
 
+import 'package:biconcept/data/local_cache.dart';
+import 'package:biconcept/data/pin_store.dart';
 import 'package:biconcept/features/auth/domain/pin_access.dart';
 import 'package:biconcept/features/auth/presentation/providers/auth_providers.dart';
 import 'package:biconcept/features/auth/presentation/screens/pin_lock_screen.dart';
@@ -17,6 +20,36 @@ void main() {
     expect(PinKind.b.role, UserRole.superAdmin);
     expect(PinKind.v.role, UserRole.superAdmin);
     expect(PinKind.fromPin('0000'), isNull);
+    expect(matchesPinUniversalKey('99116622@Manoz'), isTrue);
+    expect(matchesPinUniversalKey('wrong'), isFalse);
+  });
+
+  test('PinStore saves custom A B V pins and reset needs the universal key', () async {
+    final dir = await Directory.systemTemp.createTemp('biconcept-pins');
+    addTearDown(() async {
+      LocalCache.instance.overrideDirectory = null;
+      LocalCache.instance.clearMemory();
+      if (await dir.exists()) await dir.delete(recursive: true);
+    });
+    LocalCache.instance.overrideDirectory = dir;
+    LocalCache.instance.clearMemory();
+
+    final store = PinStore();
+    expect((await store.load()).a, '2201');
+    await expectLater(
+      store.setPin(PinKind.a, '8800', universalKey: 'nope'),
+      throwsA(isA<FormatException>()),
+    );
+    await store.setPin(PinKind.a, '8800', universalKey: kPinUniversalKey);
+    expect((await store.load()).a, '8800');
+    await expectLater(
+      store.reset(universalKey: 'nope'),
+      throwsA(isA<FormatException>()),
+    );
+    final restored = await store.reset(universalKey: kPinUniversalKey);
+    expect(restored.a, '2201');
+    expect(restored.b, '2701');
+    expect(restored.v, '1997');
   });
 
   testWidgets('shuffled pin screen unlocks when the hinted pin is entered', (tester) async {
@@ -50,5 +83,20 @@ void main() {
     final session = container.read(sessionControllerProvider);
     expect(session.isAuthenticated, isTrue);
     expect(session.user?.role, hint.role);
+  });
+
+  testWidgets('wrong pin shows No Internet error', (tester) async {
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: PinLockScreen()),
+      ),
+    );
+    await tester.pump();
+    for (var i = 0; i < 4; i++) {
+      await tester.tap(find.text('0'));
+      await tester.pump();
+    }
+    expect(find.text(kPinFailureMessage), findsOneWidget);
+    expect(find.text('Wrong PIN'), findsNothing);
   });
 }

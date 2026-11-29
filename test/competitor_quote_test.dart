@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:biconcept/agent/gemini_client.dart';
@@ -253,5 +254,155 @@ $garbage	sqft	1	1	1
     final bytes = await ComparativeEstimatePdf().buildBytes(draft: ours, comparative: comparative);
     expect(bytes.length, greaterThan(500));
     expect(String.fromCharCodes(bytes.take(5)), '%PDF-');
+  });
+
+  test('parses a numbered competitor BOQ in any wrapped layout', () {
+    const text = '''
+S.No Description Qty Rate Image UOM Amount
+CIVIL WORK
+1 Water Proofing 1474 40 SQFT 58960
+3 Tile Work Providing and Fixing With Materail Tile Make Somany & Kajaria 1610 150 SQFT 241500
+4 Fall Ceiling work Providing and Fixing gypsum board (Gyproc) Gypsum Ceiling 1474 140 SQFT 206360
+ELECTRICAL WORKS
+9 Providing and Fixing Carrier 3.0 Ton (Carrier FCU) Ac with Duct 05 160000 NOS 800000
+DIRECTOR CABIN
+15 Boss Table - Supply of Cabin Table Size:6'0" 1 28500 NOS 28500
+TOTAL 3732170
+FINALIZED PRICE AFTER 10% DISCOUNT 3358953
+''';
+    final parsed = CompetitorQuoteParser().parseTextResult(text, _catalog());
+    expect(parsed.items.length, greaterThanOrEqualTo(5));
+    expect(parsed.items.first.name.toLowerCase(), contains('water'));
+    expect(parsed.items.first.quantity, 1474);
+    expect(parsed.items.first.unitRate, 40);
+    final tiles = parsed.items.firstWhere((item) => item.name.toLowerCase().contains('tile'));
+    expect(tiles.workType.toLowerCase(), contains('floor'));
+    expect(tiles.unitRate, 150);
+    final hvac = parsed.items.firstWhere((item) => item.name.toLowerCase().contains('carrier') || item.specification.toLowerCase().contains('fcu'));
+    expect(hvac.workType.toLowerCase(), 'hvac');
+    expect(hvac.quantity, 5);
+    expect(parsed.quotedTotal, 3732170);
+    expect(parsed.discountPercent, 10);
+    expect(parsed.discountedTotal, 3358953);
+  });
+
+  test('Silver 28 competitor PDF recovers line items and totals', () {
+    final file = File('test/fixtures/28_silver_quotation.pdf');
+    expect(file.existsSync(), isTrue);
+    final parsed = CompetitorQuoteParser().parseSync(
+      bytes: file.readAsBytesSync(),
+      fileName: '28 silver quotation revised layout.pdf',
+      catalog: _catalog(),
+    );
+    expect(parsed.items.length, greaterThanOrEqualTo(30));
+    expect(parsed.items.any((item) => item.name.toLowerCase().contains('tile')), isTrue);
+    expect(parsed.items.any((item) => item.workType.toLowerCase() == 'hvac'), isTrue);
+    expect(parsed.items.any((item) => item.name.toLowerCase().contains('boss table')), isTrue);
+    final sum = parsed.items.fold<double>(0, (value, item) => value + item.impliedAmount);
+    expect(sum, closeTo(3732170, 5000));
+  });
+
+  test('matches competitor rate and copies it onto our work scope', () {
+    final ours = EstimateDraft(
+      client: 'Anuj',
+      project: 'Wave One',
+      lines: [
+        _line(name: 'Floor Tiles with Skirting', workType: 'Flooring', description: 'vitrified kajaria', rate: 180, qty: 2000),
+        _line(name: 'GYPSUM board ceiling', workType: 'Suspended Ceiling', description: 'gypsum board ceiling', rate: 120, qty: 1973),
+      ],
+    );
+    final theirs = [
+      CompetitorQuoteItem(
+        name: 'Tile Work',
+        workType: 'Flooring',
+        specification: 'Kajaria vitrified tile',
+        unit: 'sqft',
+        quantity: 1610,
+        unitRate: 150,
+        amount: 241500,
+      ),
+      CompetitorQuoteItem(
+        name: 'Fall Ceiling work',
+        workType: 'Suspended Ceiling',
+        specification: 'Gypsum Ceiling Gyproc',
+        unit: 'sqft',
+        quantity: 1474,
+        unitRate: 140,
+        amount: 206360,
+      ),
+    ];
+    final rateFocus = applyCompetitorToDraft(
+      draft: ours,
+      items: theirs,
+      catalog: _catalog(),
+      rates: true,
+      focus: CompetitorMatchFocus.rate,
+    );
+    expect(rateFocus.ratesUpdated, 2);
+    expect(ours.lines.first.unitRate, 150);
+    final qtyFocus = applyCompetitorToDraft(
+      draft: ours,
+      items: theirs,
+      catalog: _catalog(),
+      quantities: true,
+      focus: CompetitorMatchFocus.area,
+    );
+    expect(qtyFocus.quantitiesUpdated, greaterThanOrEqualTo(1));
+    final added = applyCompetitorToDraft(
+      draft: ours,
+      items: [
+        CompetitorQuoteItem(name: 'Blinds (Zebra Blinds)', workType: 'Furniture', unit: 'pcs', quantity: 586, unitRate: 200, amount: 117200),
+      ],
+      catalog: _catalog(),
+      addMissing: true,
+    );
+    expect(added.scopesAdded, 1);
+    expect(ours.lines.any((line) => line.name.toLowerCase().contains('blind')), isTrue);
+  });
+
+  test('matches by description or work scope when names differ', () {
+    final ours = EstimateDraft(
+      client: 'Silver',
+      lines: [
+        _line(name: 'Office tiles', workType: 'Flooring', description: 'Kajaria vitrified tile with skirting', rate: 190, qty: 1600),
+        _line(name: 'AC FCU', workType: 'HVAC', description: 'Carrier 3.0 Ton FCU with duct', rate: 175000, qty: 4),
+      ],
+    );
+    final theirs = [
+      CompetitorQuoteItem(
+        name: 'Tile Work Providing and Fixing',
+        workType: 'Flooring',
+        specification: 'With Materail Tile Make Somany & Kajaria',
+        unit: 'sqft',
+        quantity: 1610,
+        unitRate: 150,
+        amount: 241500,
+      ),
+      CompetitorQuoteItem(
+        name: 'Providing and Fixing Carrier 3.0 Ton',
+        workType: 'HVAC',
+        specification: 'Carrier FCU Ac with Duct, grill, pipe valve',
+        unit: 'nos',
+        quantity: 5,
+        unitRate: 160000,
+        amount: 800000,
+      ),
+    ];
+    final byDescription = applyCompetitorToDraft(
+      draft: ours,
+      items: theirs,
+      catalog: _catalog(),
+      rates: true,
+      focus: CompetitorMatchFocus.description,
+    );
+    expect(byDescription.ratesUpdated, 2);
+    expect(ours.lines.first.unitRate, 150);
+    final byScope = CompetitorCompare().matchOurLine(
+      ours,
+      theirs.last,
+      _catalog(),
+      focus: CompetitorMatchFocus.workScope,
+    );
+    expect(byScope?.workType.toLowerCase(), 'hvac');
   });
 }

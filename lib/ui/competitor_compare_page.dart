@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../data/comparative_estimate.dart';
 import '../data/competitor_quote.dart';
+import '../data/draft_store.dart';
 import '../data/pdf_page_ocr.dart';
 import '../data/settings_store.dart';
 import '../export/comparative_estimate_pdf.dart';
@@ -18,26 +19,34 @@ Future<void> compareWithCompetitorQuote(
   BuildContext context, {
   required EstimateDraft draft,
   required EstimateCatalog catalog,
+  Uint8List? bytes,
+  String? fileName,
 }) async {
-  final picked = await FilePicker.platform.pickFiles(
-    type: FileType.custom,
-    allowedExtensions: const ['pdf', 'docx', 'xlsx', 'xls', 'csv', 'doc'],
-    withData: true,
-  );
-  if (!context.mounted) return;
-  if (picked == null || picked.files.isEmpty) return;
-  final file = picked.files.first;
-  var bytes = file.bytes;
-  if ((bytes == null || bytes.isEmpty) && !kIsWeb && file.path != null) {
-    bytes = await File(file.path!).readAsBytes();
+  var data = bytes;
+  var name = fileName?.trim() ?? '';
+  if (data == null || data.isEmpty) {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['pdf', 'docx', 'xlsx', 'xls', 'csv', 'doc'],
+      withData: true,
+    );
+    if (!context.mounted) return;
+    if (picked == null || picked.files.isEmpty) return;
+    final file = picked.files.first;
+    name = file.name;
+    data = file.bytes;
+    if ((data == null || data.isEmpty) && !kIsWeb && file.path != null) {
+      data = await File(file.path!).readAsBytes();
+    }
   }
   if (!context.mounted) return;
-  if (bytes == null || bytes.isEmpty) {
+  if (data == null || data.isEmpty) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Could not read that file.')),
     );
     return;
   }
+  if (name.isEmpty) name = 'competitor-quote';
 
   final status = ValueNotifier('Opening competitor quote…');
   var dialogOpen = true;
@@ -72,18 +81,18 @@ Future<void> compareWithCompetitorQuote(
   try {
     final gemini = await SettingsStore().loadGemini();
     final parsed = await CompetitorQuoteParser().parseAsync(
-      bytes: bytes,
-      fileName: file.name,
+      bytes: data,
+      fileName: name,
       catalog: catalog,
       onProgress: (message) {
         if (dialogOpen) status.value = message;
       },
       readPdfPages: gemini.isConfigured
-          ? null
-          : (pdfBytes, onProgress) => readPdfPagesAsQuoteText(
+          ? (pdfBytes, onProgress) => readPdfPagesAsQuoteText(
                 pdfBytes: pdfBytes,
                 onProgress: onProgress,
-              ),
+              )
+          : null,
     );
     if (parsed.items.isEmpty && !gemini.isConfigured) {
       closeDialog();
@@ -101,8 +110,8 @@ Future<void> compareWithCompetitorQuote(
     final comparative = await ComparativeEstimateAgent().run(
       ours: draft,
       parsed: parsed,
-      fileName: file.name,
-      fileBytes: bytes,
+      fileName: name,
+      fileBytes: data,
       catalog: catalog,
       onProgress: (message) {
         if (dialogOpen) status.value = message;
@@ -111,10 +120,11 @@ Future<void> compareWithCompetitorQuote(
     final report = CompetitorCompare().compare(
       ours: draft,
       theirs: parsed.items,
-      fileName: file.name,
+      fileName: name,
       catalog: catalog,
       fromPageImages: parsed.fromPageImages || comparative.pageCount > 0,
       pageCount: parsed.pageCount > 0 ? parsed.pageCount : comparative.pageCount,
+      focus: CompetitorMatchFocus.auto,
     );
     closeDialog();
     if (!context.mounted) return;
@@ -122,6 +132,7 @@ Future<void> compareWithCompetitorQuote(
       MaterialPageRoute<void>(
         builder: (_) => CompetitorComparePage(
           draft: draft,
+          catalog: catalog,
           report: report,
           comparative: comparative,
         ),
@@ -136,17 +147,19 @@ Future<void> compareWithCompetitorQuote(
   }
 }
 
-enum _CompareFilter { all, price, spec, missing, extra }
+enum _CompareFilter { all, price, spec, qty, missing, extra }
 
 class CompetitorComparePage extends StatefulWidget {
   const CompetitorComparePage({
     super.key,
     required this.draft,
+    required this.catalog,
     required this.report,
     required this.comparative,
   });
 
   final EstimateDraft draft;
+  final EstimateCatalog catalog;
   final CompetitorCompareReport report;
   final ComparativeEstimate comparative;
 
@@ -156,9 +169,12 @@ class CompetitorComparePage extends StatefulWidget {
 
 class _CompetitorComparePageState extends State<CompetitorComparePage> {
   _CompareFilter _filter = _CompareFilter.all;
+  CompetitorMatchFocus _focus = CompetitorMatchFocus.auto;
   var _exporting = false;
+  var _applying = false;
+  late ComparativeEstimate _comparative = widget.comparative;
 
-  ComparativeEstimate get comparative => widget.comparative;
+  ComparativeEstimate get comparative => _comparative;
 
   List<ComparativeRow> get _rows {
     return [
@@ -167,6 +183,7 @@ class _CompetitorComparePageState extends State<CompetitorComparePage> {
             (_filter == _CompareFilter.price &&
                 (row.verdict == CompareVerdict.priceHigh || row.verdict == CompareVerdict.priceLow)) ||
             (_filter == _CompareFilter.spec && row.verdict == CompareVerdict.specDiff) ||
+            (_filter == _CompareFilter.qty && row.verdict == CompareVerdict.qtyDiff) ||
             (_filter == _CompareFilter.missing && row.verdict == CompareVerdict.missingOurs) ||
             (_filter == _CompareFilter.extra && row.verdict == CompareVerdict.extraTheirs))
           row,
@@ -234,6 +251,44 @@ class _CompetitorComparePageState extends State<CompetitorComparePage> {
               ),
           ],
           const SizedBox(height: 16),
+          Text('Match by', style: TextStyle(color: AppColors.muted, fontSize: 12, letterSpacing: 0.4)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final option in CompetitorMatchFocus.values)
+                ChoiceChip(
+                  label: Text(_focusLabel(option)),
+                  selected: _focus == option,
+                  onSelected: (_) => _setFocus(option),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _applying ? null : () => _apply(rates: true),
+                icon: const Icon(Icons.currency_rupee, size: 18),
+                label: const Text('Match rates'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _applying ? null : () => _apply(quantities: true),
+                icon: const Icon(Icons.square_foot_outlined, size: 18),
+                label: const Text('Match quantities'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _applying ? null : () => _apply(addMissing: true),
+                icon: const Icon(Icons.add_box_outlined, size: 18),
+                label: const Text('Add missing scopes'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -241,6 +296,7 @@ class _CompetitorComparePageState extends State<CompetitorComparePage> {
               _filterChip(_CompareFilter.all, 'All (${comparative.rows.length})'),
               _filterChip(_CompareFilter.price, 'Price (${comparative.priceCount})'),
               _filterChip(_CompareFilter.spec, 'Spec (${comparative.specCount})'),
+              _filterChip(_CompareFilter.qty, 'Qty (${comparative.qtyCount})'),
               _filterChip(_CompareFilter.missing, 'Only ours (${comparative.missingCount})'),
               _filterChip(_CompareFilter.extra, 'Only competitor (${comparative.extraCount})'),
             ],
@@ -356,6 +412,78 @@ class _CompetitorComparePageState extends State<CompetitorComparePage> {
       CompareVerdict.extraTheirs || CompareVerdict.missingOurs => AppColors.primary,
       _ => AppColors.muted,
     };
+  }
+
+  String _focusLabel(CompetitorMatchFocus focus) {
+    return switch (focus) {
+      CompetitorMatchFocus.auto => 'Auto',
+      CompetitorMatchFocus.rate => 'Rate',
+      CompetitorMatchFocus.area => 'Area',
+      CompetitorMatchFocus.description => 'Description',
+      CompetitorMatchFocus.workScope => 'Work scope',
+    };
+  }
+
+  void _setFocus(CompetitorMatchFocus focus) {
+    setState(() {
+      _focus = focus;
+      _comparative = _rowsForFocus(focus);
+    });
+  }
+
+  ComparativeEstimate _rowsForFocus(CompetitorMatchFocus focus) {
+    if (focus == CompetitorMatchFocus.auto) return widget.comparative;
+    final rebuilt = buildHeuristicComparative(
+      ours: widget.draft,
+      theirs: widget.report.items,
+      fileName: widget.report.fileName,
+      catalog: widget.catalog,
+      pageCount: widget.report.pageCount,
+      focus: focus,
+      theirHeadlineTotal: widget.comparative.theirTotal,
+    );
+    return ComparativeEstimate(
+      fileName: rebuilt.fileName,
+      rows: rebuilt.rows,
+      summary: widget.comparative.summary,
+      recommendations: rebuilt.recommendations,
+      ourTotal: rebuilt.ourTotal,
+      theirTotal: widget.comparative.theirTotal,
+      fromGemini: widget.comparative.fromGemini,
+      model: widget.comparative.model,
+      pageCount: widget.comparative.pageCount,
+    );
+  }
+
+  Future<void> _apply({bool rates = false, bool quantities = false, bool addMissing = false}) async {
+    setState(() => _applying = true);
+    try {
+      final result = applyCompetitorToDraft(
+        draft: widget.draft,
+        items: widget.report.items,
+        catalog: widget.catalog,
+        rates: rates,
+        quantities: quantities,
+        addMissing: addMissing,
+        focus: _focus,
+      );
+      await DraftStore().save(widget.draft);
+      if (!mounted) return;
+      final parts = [
+        if (result.ratesUpdated > 0) '${result.ratesUpdated} rates',
+        if (result.quantitiesUpdated > 0) '${result.quantitiesUpdated} quantities',
+        if (result.scopesAdded > 0) '${result.scopesAdded} new scopes',
+      ];
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(parts.isEmpty ? 'No matching lines to update.' : 'Updated ${parts.join(', ')} on this estimate.')),
+      );
+      setState(() => _comparative = _rowsForFocus(_focus));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    } finally {
+      if (mounted) setState(() => _applying = false);
+    }
   }
 
   Future<void> _exportPdf() async {

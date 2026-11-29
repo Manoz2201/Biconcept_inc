@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/company_profile.dart';
 import '../models/estimate_document.dart';
 import '../data/local_cache.dart';
+import '../util/format.dart';
 import '../util/save_export.dart';
 import 'quotation_layout.dart';
 
@@ -118,7 +119,20 @@ class ExcelExporter {
     final totals = draft.totals;
     row += 1;
     write(0, 'GRAND TOTAL');
-    write(9, totals.subtotal);
+    write(9, totals.hasDiscount ? totals.grossSubtotal : totals.subtotal);
+    if (totals.hasDiscount) {
+      row += 1;
+      write(
+        0,
+        draft.discountKind == EstimateDiscountKind.percent
+            ? 'DISCOUNT ${formatQty(totals.discountPercent)}%'
+            : 'DISCOUNT',
+      );
+      write(9, totals.discountAmount);
+      row += 1;
+      write(0, 'AFTER DISCOUNT');
+      write(9, totals.subtotal);
+    }
     if (draft.includeGst) {
       row += 1;
       write(0, 'GST ${draft.gstPercent.toStringAsFixed(0)}%');

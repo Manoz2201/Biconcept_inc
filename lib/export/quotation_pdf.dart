@@ -272,7 +272,18 @@ class QuotationPdf {
             color: PdfColor.fromInt(0xFF333333),
             margin: const pw.EdgeInsets.symmetric(vertical: 5),
           ),
-          _totalLine('GRAND TOTAL', totals.subtotal, emphasize: true),
+          _totalLine('GRAND TOTAL', totals.hasDiscount ? totals.grossSubtotal : totals.subtotal, emphasize: true),
+          if (totals.hasDiscount) ...[
+            pw.SizedBox(height: 3),
+            _totalLine(
+              draft.discountKind == EstimateDiscountKind.percent
+                  ? 'DISCOUNT ${formatQty(totals.discountPercent)}%'
+                  : 'DISCOUNT',
+              totals.discountAmount,
+            ),
+            pw.SizedBox(height: 3),
+            _totalLine('AFTER DISCOUNT', totals.subtotal, emphasize: true),
+          ],
           if (draft.includeGst) ...[
             pw.SizedBox(height: 3),
             _totalLine('GST ${draft.gstPercent.toStringAsFixed(0)}%', totals.gst18),

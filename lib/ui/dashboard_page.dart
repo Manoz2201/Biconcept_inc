@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../data/analytics.dart';
 import '../data/schedule.dart';
 import '../models/estimate_document.dart';
+import 'widgets/app_pull_to_sync.dart';
 import '../models/office_models.dart';
 import '../theme/app_theme.dart';
 import '../util/format.dart';
@@ -42,7 +43,9 @@ class DashboardPage extends StatelessWidget {
           final today = DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
           return !day.isAfter(today);
         }).length;
-        return ListView(
+        return AppPullToSync(
+          child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(pad, compact ? 4 : 8, pad, compact ? AppBreakpoints.navClearance : 32),
           children: [
             _DashboardHero(compact: compact),
@@ -66,6 +69,7 @@ class DashboardPage extends StatelessWidget {
               compact: compact,
             ),
           ],
+        ),
         );
       },
     );

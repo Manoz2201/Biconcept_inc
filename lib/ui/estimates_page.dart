@@ -7,6 +7,7 @@ import '../models/estimate_models.dart';
 import '../theme/app_theme.dart';
 import '../util/format.dart';
 import 'competitor_compare_page.dart';
+import 'widgets/app_pull_to_sync.dart';
 import 'estimate_pdf_recover.dart';
 import 'estimate_revision_dialogs.dart';
 import 'estimate_type_picker.dart';
@@ -102,7 +103,9 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: CustomScrollView(
+          child: AppPullToSync(
+            onSynced: widget.onChanged,
+            child: CustomScrollView(
             slivers: [
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(pad, widget.compact ? 4 : 8, pad, 0),
@@ -168,6 +171,7 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
                   ),
                 ),
             ],
+          ),
           ),
         ),
       ],

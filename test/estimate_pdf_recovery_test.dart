@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:biconcept/data/client_store.dart';
 import 'package:biconcept/data/draft_store.dart';
 import 'package:biconcept/export/estimate_pdf_recovery.dart';
-import 'package:biconcept/export/pdf_content_text.dart';
 import 'package:biconcept/export/quotation_pdf.dart';
 import 'package:biconcept/models/client_record.dart';
 import 'package:biconcept/models/estimate_document.dart';
@@ -40,6 +39,18 @@ EstimateDraft _sampleDraft() {
 }
 
 void main() {
+  test('filename-only recover can mutate lines after empty parse', () {
+    final restored = parseEstimatePdfText(
+      'unreadable scan',
+      fileName: 'estimate_ANUJ_22-11-2026.pdf',
+    );
+    restored.normalizeScopeSeries();
+    restored.replaceLines(const []);
+    expect(restored.client.toLowerCase(), contains('anuj'));
+    expect(restored.date, DateTime(2026, 11, 22));
+    expect(restored.lines, isEmpty);
+  });
+
   test('visible PDF text restores client, project, date and a line', () {
     const plain = '''
 INTERIOR ESTIMATE
@@ -54,21 +65,48 @@ GST 18%
 OTHER TERMS AND CONDITIONS-
 1. 30% advance before site mobilisation
 ''';
-    final restored = parseEstimatePdfText(
-      plain,
-      runs: [
-        const PdfTextRun(x: 500, y: 500, text: 'CLIENT:'),
-        const PdfTextRun(x: 560, y: 500, text: 'ASHA KAPOOR'),
-        const PdfTextRun(x: 500, y: 488, text: 'PROJECT:'),
-        const PdfTextRun(x: 560, y: 488, text: 'SECTOR 150 VILLA'),
-        const PdfTextRun(x: 500, y: 476, text: 'DATE:'),
-        const PdfTextRun(x: 560, y: 476, text: '18/03/2026'),
-      ],
-    );
+    final restored = parseEstimatePdfText(plain);
     expect(restored.client, 'Asha Kapoor');
     expect(restored.project, 'Sector 150 Villa');
     expect(restored.date, DateTime(2026, 3, 18));
     expect(restored.termsAndConditions, contains('30% advance before site mobilisation'));
+    expect(restored.lines, hasLength(1));
+    expect(restored.lines.first.workScopeCode, 'A');
+    expect(restored.lines.first.quantity, 1);
+    expect(restored.lines.first.unitRate, 20000);
+    expect(restored.lines.first.discountPercent, 5);
+    expect(restored.lines.first.netPrice, 19000);
+  });
+
+  test('Recover from PDF restores the Anuj Wave One quotation', () {
+    final file = File('test/fixtures/estimate_ANUJ_22-11-2026.pdf');
+    expect(file.existsSync(), isTrue, reason: 'Anuj fixture PDF is required for recover accuracy');
+    final restored = parseEstimatePdf(
+      file.readAsBytesSync(),
+      fileName: 'estimate_ANUJ_22-11-2026.pdf',
+    );
+    expect(restored.client, 'Anuj');
+    expect(restored.project, contains('Wave One'));
+    expect(restored.date, DateTime(2026, 11, 22));
+    expect(restored.gstPercent, 18);
+    expect(restored.hvacGstPercent, 28);
+    expect(restored.includeGst, isTrue);
+    expect(restored.lines, hasLength(49));
+    expect(restored.lines.where((line) => line.workType.toLowerCase().contains('dismantl')), isNotEmpty);
+    expect(restored.lines.where((line) => line.workType.toLowerCase() == 'hvac'), isNotEmpty);
+    expect(restored.lines.where((line) => line.workType.toLowerCase() == 'furniture').length, 31);
+    final flooring = restored.lines.firstWhere((line) => line.workType.toLowerCase() == 'flooring');
+    expect(flooring.quantity, 2000);
+    expect(flooring.unitRate, 180);
+    final electrical = restored.lines.firstWhere((line) => line.workType.toLowerCase().contains('electrical'));
+    expect(electrical.quantity, 1500);
+    expect(electrical.unitRate, 350);
+    final hvac = restored.lines.firstWhere((line) => line.workType.toLowerCase() == 'hvac');
+    expect(hvac.quantity, 1500);
+    expect(hvac.unitRate, 650);
+    expect(restored.totals.subtotal, closeTo(4394615, 1));
+    expect(restored.termsAndConditions.length, 6);
+    expect(restored.termsAndConditions.first.toLowerCase(), contains('payment'));
   });
 
   test('recovery payload round-trips an estimate', () {
@@ -142,5 +180,7 @@ OTHER TERMS AND CONDITIONS-
     expect(readEstimateRecoveryPayload(stripped), isNull);
     final restored = parseEstimatePdf(stripped, fileName: 'estimate_Asha Kapoor_18-03-2026.pdf');
     expect(restored.client.toLowerCase(), contains('asha'));
+    expect(restored.lines, isNotEmpty);
+    expect(restored.lines.first.name.toLowerCase(), contains('dismantling'));
   });
 }

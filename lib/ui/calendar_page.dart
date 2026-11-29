@@ -6,6 +6,7 @@ import '../models/office_models.dart';
 import '../theme/app_theme.dart';
 import '../util/format.dart';
 import 'project_ledger_page.dart';
+import 'widgets/app_pull_to_sync.dart';
 
 class CalendarPage extends StatefulWidget {
   const CalendarPage({
@@ -38,7 +39,8 @@ class _CalendarPageState extends State<CalendarPage> {
     return ListenableBuilder(
       listenable: ScheduleService.instance.store,
       builder: (context, _) {
-        return CustomScrollView(
+        return AppPullToSync(
+          child: CustomScrollView(
           slivers: [
             SliverPadding(
               padding: EdgeInsets.fromLTRB(pad, widget.compact ? 4 : 8, pad, 0),
@@ -85,6 +87,7 @@ class _CalendarPageState extends State<CalendarPage> {
               ),
             ),
           ],
+        ),
         );
       },
     );

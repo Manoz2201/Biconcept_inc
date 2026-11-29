@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:excel/excel.dart';
 
+import '../export/pdf_content_text.dart';
+
 const kAgentDocMaxBytes = 12 * 1024 * 1024;
 const kAgentDocMaxChars = 24000;
 
@@ -94,7 +96,10 @@ class DocumentReader {
   }
 
   static String extractPdf(List<int> bytes) {
-    return _PdfExtractor(Uint8List.fromList(bytes)).extract();
+    final data = Uint8List.fromList(bytes);
+    final reading = extractPdfReadingText(data);
+    if (reading.trim().isNotEmpty) return reading;
+    return _PdfExtractor(data).extract();
   }
 
   static String extractDocx(List<int> bytes) {

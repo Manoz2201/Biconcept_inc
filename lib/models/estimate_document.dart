@@ -43,6 +43,24 @@ String normalizeEstimateType(String? value) {
   return trimmed.isEmpty ? defaultEstimateType : trimmed;
 }
 
+enum EstimateDiscountKind {
+  percent,
+  amount;
+
+  static EstimateDiscountKind fromName(String? value) {
+    switch (value?.trim().toLowerCase()) {
+      case 'amount':
+      case 'rs':
+      case 'inr':
+      case 'value':
+      case 'rupees':
+        return EstimateDiscountKind.amount;
+      default:
+        return EstimateDiscountKind.percent;
+    }
+  }
+}
+
 class EstimateTotals {
   const EstimateTotals({
     required this.otherTaxable,
@@ -50,16 +68,23 @@ class EstimateTotals {
     required this.gst18,
     required this.gst28,
     required this.grandTotal,
+    this.grossSubtotal = 0,
+    this.discountAmount = 0,
+    this.discountPercent = 0,
   });
 
   final double otherTaxable;
   final double hvacTaxable;
   final double gst18;
   final double gst28;
+  final double grossSubtotal;
+  final double discountAmount;
+  final double discountPercent;
 
   double get subtotal => otherTaxable + hvacTaxable;
   double get gst => gst18 + gst28;
   final double grandTotal;
+  bool get hasDiscount => discountAmount > 0;
 }
 
 class EstimateLine {
@@ -273,6 +298,8 @@ class EstimateDraft extends ChangeNotifier {
     this.gstPercent = 18,
     this.hvacGstPercent = 28,
     this.includeGst = true,
+    this.discountKind = EstimateDiscountKind.percent,
+    this.discountValue = 0,
     this.status = EstimateStatus.drafted,
     this.rootId,
     this.revision = 1,
@@ -283,11 +310,11 @@ class EstimateDraft extends ChangeNotifier {
   })  : id = id ?? DateTime.now().millisecondsSinceEpoch.toString(),
         date = date ?? DateTime.now(),
         updatedAt = updatedAt ?? DateTime.now(),
-        lines = lines ?? <EstimateLine>[],
-        paymentTerms = paymentTerms ?? <String>[],
-        exclusions = exclusions ?? <String>[],
-        notes = notes ?? <String>[],
-        termsAndConditions = termsAndConditions ?? <String>[];
+        lines = List<EstimateLine>.from(lines ?? const []),
+        paymentTerms = List<String>.from(paymentTerms ?? const []),
+        exclusions = List<String>.from(exclusions ?? const []),
+        notes = List<String>.from(notes ?? const []),
+        termsAndConditions = List<String>.from(termsAndConditions ?? const []);
 
   String id;
   String client;
@@ -308,6 +335,8 @@ class EstimateDraft extends ChangeNotifier {
   double gstPercent;
   double hvacGstPercent;
   bool includeGst;
+  EstimateDiscountKind discountKind;
+  double discountValue;
   String? rootId;
   int revision;
   String? supersedesId;
@@ -331,16 +360,31 @@ class EstimateDraft extends ChangeNotifier {
         other += line.amount;
       }
     }
-    final gst18 = _round2(other * (gstPercent / 100));
-    final gst28 = _round2(hvac * (hvacGstPercent / 100));
-    final subtotal = _round2(other + hvac);
+    final gross = _round2(other + hvac);
+    final discount = _discountAmountOn(gross);
+    final net = _round2(gross - discount);
+    final otherTax = gross <= 0 ? 0.0 : _round2(other * (net / gross));
+    final hvacTax = _round2(net - otherTax);
+    final gst18 = _round2(otherTax * (gstPercent / 100));
+    final gst28 = _round2(hvacTax * (hvacGstPercent / 100));
     return EstimateTotals(
-      otherTaxable: _round2(other),
-      hvacTaxable: _round2(hvac),
+      otherTaxable: otherTax,
+      hvacTaxable: hvacTax,
       gst18: gst18,
       gst28: gst28,
-      grandTotal: includeGst ? _round2(subtotal + gst18 + gst28) : subtotal,
+      grandTotal: includeGst ? _round2(net + gst18 + gst28) : net,
+      grossSubtotal: gross,
+      discountAmount: discount,
+      discountPercent: gross <= 0 ? 0 : _round2((discount / gross) * 100),
     );
+  }
+
+  double _discountAmountOn(double gross) {
+    if (gross <= 0 || discountValue <= 0) return 0;
+    if (discountKind == EstimateDiscountKind.percent) {
+      return _round2(gross * (discountValue.clamp(0, 100) / 100));
+    }
+    return _round2(discountValue.clamp(0, gross).toDouble());
   }
 
   String get gstTransparencyNote {
@@ -364,6 +408,20 @@ class EstimateDraft extends ChangeNotifier {
 
   void setIncludeGst(bool value) {
     includeGst = value;
+    markChanged();
+  }
+
+  void setDiscountKind(EstimateDiscountKind kind) {
+    if (kind == discountKind) return;
+    final current = totals;
+    discountValue = kind == EstimateDiscountKind.amount ? current.discountAmount : current.discountPercent;
+    discountKind = kind;
+    markChanged();
+  }
+
+  void setDiscountValue(double value) {
+    final next = value.isNaN ? 0.0 : value;
+    discountValue = discountKind == EstimateDiscountKind.percent ? next.clamp(0, 100).toDouble() : next.clamp(0, double.infinity).toDouble();
     markChanged();
   }
 
@@ -490,6 +548,8 @@ class EstimateDraft extends ChangeNotifier {
       gstPercent: gstPercent,
       hvacGstPercent: hvacGstPercent,
       includeGst: includeGst,
+      discountKind: discountKind,
+      discountValue: discountValue,
       paymentTerms: [...paymentTerms],
       exclusions: [...exclusions],
       notes: [...notes],
@@ -514,6 +574,8 @@ class EstimateDraft extends ChangeNotifier {
         'gstPercent': gstPercent,
         'hvacGstPercent': hvacGstPercent,
         'includeGst': includeGst,
+        'discountKind': discountKind.name,
+        'discountValue': discountValue,
         'paymentTerms': paymentTerms,
         'exclusions': exclusions,
         'notes': notes,
@@ -544,6 +606,8 @@ class EstimateDraft extends ChangeNotifier {
       gstPercent: (json['gstPercent'] as num?)?.toDouble() ?? 18,
       hvacGstPercent: (json['hvacGstPercent'] as num?)?.toDouble() ?? 28,
       includeGst: json['includeGst'] != false,
+      discountKind: EstimateDiscountKind.fromName(json['discountKind']?.toString()),
+      discountValue: (json['discountValue'] as num?)?.toDouble() ?? 0,
       rootId: json['rootId']?.toString(),
       revision: (json['revision'] as num?)?.toInt() ?? 1,
       supersedesId: json['supersedesId']?.toString(),

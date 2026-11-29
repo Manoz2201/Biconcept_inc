@@ -15,6 +15,14 @@ void main() {
     );
   });
 
+  test('looksLikeAppwriteApiKey accepts Cloud standard keys only', () {
+    expect(looksLikeAppwriteApiKey('standard_${'a' * 40}'), isTrue);
+    expect(looksLikeAppwriteApiKey('  standard_${'b' * 48}  '), isTrue);
+    expect(looksLikeAppwriteApiKey('AIzaSyNotGemini'), isFalse);
+    expect(looksLikeAppwriteApiKey('A5-short-token'), isFalse);
+    expect(looksLikeAppwriteApiKey(''), isFalse);
+  });
+
   test('appwriteRowId sanitizes and truncates ids', () {
     expect(appwriteRowId('1734567890123'), '1734567890123');
     expect(appwriteRowId('_oops'), 'r_oops');
@@ -103,7 +111,8 @@ void main() {
       const AppwriteCloudSettings(endpoint: '', projectId: '', databaseId: '').isConfigured,
       isFalse,
     );
-    expect(const AppwriteCloudSettings(apiKey: 'key').hasApiKey, isTrue);
+    expect(const AppwriteCloudSettings(apiKey: 'key').hasApiKey, isFalse);
+    expect(AppwriteCloudSettings(apiKey: 'standard_${'c' * 40}').hasApiKey, isTrue);
   });
 
   test('Appwrite backend pins the project database without Settings fields', () {
@@ -152,6 +161,10 @@ void main() {
       githubToken: 'gh-token',
       geminiApiKey: 'gemini-key',
       geminiModel: 'gemini-2.0-flash',
+      appwriteApiKey: 'standard_${'d' * 40}',
+      pinA: '1111',
+      pinB: '2222',
+      pinV: '3333',
       savedAt: DateTime.utc(2026, 8, 21, 2),
     );
     final restored = companyFromAppwriteRow(companyToAppwriteRow(prefs));
@@ -166,6 +179,10 @@ void main() {
     expect(restored.githubToken, 'gh-token');
     expect(restored.geminiApiKey, 'gemini-key');
     expect(restored.geminiModel, 'gemini-2.0-flash');
+    expect(restored.appwriteApiKey, 'standard_${'d' * 40}');
+    expect(restored.pinA, '1111');
+    expect(restored.pinB, '2222');
+    expect(restored.pinV, '3333');
   });
 
   test('mergeCompanyPrefs keeps credentials when the newer snapshot omits them', () {
@@ -176,6 +193,10 @@ void main() {
       githubToken: 'gh-token',
       geminiApiKey: 'gemini-key',
       geminiModel: 'gemini-2.0-flash',
+      appwriteApiKey: 'standard_${'e' * 40}',
+      pinA: '4444',
+      pinB: '5555',
+      pinV: '6666',
       savedAt: DateTime.utc(2026, 1, 1),
     );
     final newer = AppPrefsCache(brand: 'New', savedAt: DateTime.utc(2026, 8, 20));
@@ -186,6 +207,10 @@ void main() {
     expect(merged.githubToken, 'gh-token');
     expect(merged.geminiApiKey, 'gemini-key');
     expect(merged.geminiModel, 'gemini-2.0-flash');
+    expect(merged.appwriteApiKey, 'standard_${'e' * 40}');
+    expect(merged.pinA, '4444');
+    expect(merged.pinB, '5555');
+    expect(merged.pinV, '6666');
   });
 
   test('mergeCompanyPrefs keeps the newer savedAt', () {

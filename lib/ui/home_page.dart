@@ -8,6 +8,7 @@ import '../data/app_update_service.dart';
 import '../data/appwrite_auto_sync.dart';
 import '../data/catalog_repository.dart';
 import '../data/draft_store.dart';
+import '../data/incoming_share.dart';
 import '../models/estimate_document.dart';
 import '../models/estimate_models.dart';
 import '../theme/app_theme.dart';
@@ -16,6 +17,7 @@ import 'agent_panel.dart';
 import 'clients_page.dart';
 import 'dashboard_page.dart';
 import 'estimates_page.dart';
+import 'incoming_share_sheet.dart';
 import 'new_estimate_flow.dart';
 import 'calendar_page.dart';
 import 'quotation_editor.dart';
@@ -51,20 +53,25 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
   final _settingsKey = GlobalKey<SettingsPageState>();
   int _appliedSync = 0;
 
+  bool _handlingShare = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     AppwriteAutoSync.instance.addListener(_onAutoSync);
+    IncomingShareInbox.instance.addListener(_onIncomingShare);
     _catalogFuture = CatalogRepository.instance.load();
     _reloadDrafts();
     unawaited(AppwriteAutoSync.instance.ensureStarted());
+    unawaited(IncomingShareInbox.instance.ensureStarted().then((_) => _consumeIncomingShare()));
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     AppwriteAutoSync.instance.removeListener(_onAutoSync);
+    IncomingShareInbox.instance.removeListener(_onIncomingShare);
     super.dispose();
   }
 
@@ -75,9 +82,37 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
     }
   }
 
+  void _onIncomingShare() {
+    unawaited(_consumeIncomingShare());
+  }
+
+  Future<void> _consumeIncomingShare() async {
+    if (!mounted || _handlingShare) return;
+    final catalog = CatalogRepository.instance.catalog ?? await _catalogFuture;
+    final drafts = _drafts.isEmpty ? await DraftStore().list() : _drafts;
+    if (!mounted) return;
+    final files = IncomingShareInbox.instance.take();
+    if (files.isEmpty) return;
+    _handlingShare = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted) return;
+        await handleIncomingShare(
+          context: context,
+          files: files,
+          catalog: catalog,
+          drafts: drafts,
+          onChanged: _reloadAppData,
+        );
+      } finally {
+        _handlingShare = false;
+      }
+    });
+  }
+
   void _onAutoSync() {
     final generation = AppwriteAutoSync.instance.applyGeneration;
-    if (generation == _appliedSync || !mounted) return;
+    if (generation <= _appliedSync) return;
     _appliedSync = generation;
     unawaited(_reloadAfterSync());
   }

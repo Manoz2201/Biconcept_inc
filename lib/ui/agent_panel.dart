@@ -6,12 +6,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import '../agent/agent_service.dart';
-import '../agent/workers_ai_proxy.dart';
 import '../agent/app_tools.dart';
 import '../agent/catalog_tools.dart';
 import '../agent/document_reader.dart';
 import '../agent/gemini_agent.dart';
+import '../agent/gemini_attachments.dart';
 import '../agent/gemini_client.dart';
 import '../data/agent_session_store.dart';
 import '../data/settings_store.dart';
@@ -319,6 +318,7 @@ class _AgentChatView extends StatelessWidget {
       : const [
           'who is this client in CRM',
           'exclude GST from this quote',
+          'add 10% discount on this quote',
           'schedule a follow-up for this client',
         ];
 
@@ -465,8 +465,8 @@ class _AgentChatView extends StatelessWidget {
       children: [
         Text(
           draft == null
-              ? 'Ask Gemini about clients, estimates, realty, calendar, or the rate card. Attach a PDF, Word, or Excel file. Chat stays on this device.'
-              : 'This quotation is open. Ask Gemini to change lines, GST, or the client, or attach a file.',
+              ? 'Ask Gemini about clients, estimates, realty, calendar, or the rate card. Attach a competitor PDF to compare, or one of our estimate PDFs to recover. Chat stays on this device.'
+              : 'This quotation is open. Ask Gemini to change lines, GST, or the client, or attach a competitor quote to compare.',
           style: TextStyle(color: AppColors.muted, fontSize: 12, height: 1.4),
         ),
         const SizedBox(height: 16),
@@ -678,68 +678,44 @@ class _AgentChatView extends StatelessWidget {
     input.clear();
     await session.addTurn(AgentChatTurn(text: text, user: true, attachments: pending));
     onBusy(true);
-    final reply = await _runAgent(text);
+    final reply = await _runAgent(text, pending);
     if (!context.mounted) return;
     await session.addTurn(AgentChatTurn(text: reply, user: false));
     onBusy(false);
   }
 
-  Future<String> _runAgent(String text) async {
+  Future<String> _runAgent(String text, List<AgentAttachment> attached) async {
     final store = SettingsStore();
     final tools = AppTools(
       catalogTools: CatalogTools(catalog: catalog, draft: draft, actions: actions),
     );
-    final snapshot = StringBuffer(const JsonEncoder.withIndent('  ').convert(await tools.snapshot()));
-    final documents = session.documentsContext();
-    if (documents.isNotEmpty) {
-      snapshot.write('\n\nSession documents:\n$documents');
-    }
-    final extra = snapshot.toString();
+    final extra = const JsonEncoder.withIndent('  ').convert(await tools.snapshot());
     final history = session.llmHistory();
-    final extraSystem = AppTools.workersAiToolPrompt();
-
+    final extraSystem = AppTools.geminiToolPrompt();
     final gemini = (await store.loadGemini()).sanitized();
-    String? geminiError;
-    if (gemini.isConfigured) {
-      final client = GeminiClient(apiKey: gemini.apiKey, model: gemini.model);
-      try {
-        return await GeminiAppAgent(
-          client: client,
-          tools: tools,
-          extraSystem: extraSystem,
-        ).chat(text, extraUserContext: extra, history: history);
-      } on GeminiException catch (error) {
-        if (error.message.contains('rejected the API key')) return error.message;
-        geminiError = error.message;
-      } catch (error) {
-        geminiError = '$error';
-      } finally {
-        client.close();
-      }
+    if (!gemini.isConfigured) {
+      return 'Add a Gemini API key in Settings so Manoj can run. Gemini is the in-app agent; Cloudflare Workers AI is not used.';
     }
-
-    final cloudflare = await store.loadCloudflare();
-    if (!cloudflare.isConfigured) {
-      return geminiError ??
-          'Add a Gemini API key in Settings so Manoj can query the app. Cloudflare Workers AI is an optional fallback.';
+    final images = await geminiImagesForAttachments(attached);
+    final client = GeminiClient(apiKey: gemini.apiKey, model: gemini.model);
+    try {
+      return await GeminiAppAgent(
+        client: client,
+        tools: tools,
+        extraSystem: extraSystem,
+      ).chat(
+        text,
+        extraUserContext: extra,
+        history: history,
+        images: images,
+      );
+    } on GeminiException catch (error) {
+      return error.message;
+    } catch (error) {
+      return 'Gemini could not answer: $error';
+    } finally {
+      client.close();
     }
-    final agent = AgentService(
-      accountId: cloudflare.accountId,
-      apiToken: cloudflare.apiToken,
-      transport: appwriteWorkersAiTransport(
-        accountId: cloudflare.accountId,
-        apiToken: cloudflare.apiToken,
-      ),
-      extraSystem: extraSystem,
-      onAppTool: (name, arguments) async {
-        try {
-          return await tools.execute(name, arguments);
-        } catch (error) {
-          return 'Tool $name failed: $error';
-        }
-      },
-    );
-    return agent.chat(text, extraUserContext: extra, history: history);
   }
 }
 

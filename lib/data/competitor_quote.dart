@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:excel/excel.dart';
 
 import '../agent/document_reader.dart';
+import '../export/pdf_content_text.dart';
 import '../models/estimate_document.dart';
 import '../models/estimate_models.dart';
 import '../util/format.dart';
@@ -76,11 +77,17 @@ class CompetitorQuoteParseResult {
     required this.items,
     this.fromPageImages = false,
     this.pageCount = 0,
+    this.quotedTotal,
+    this.discountedTotal,
+    this.discountPercent,
   });
 
   final List<CompetitorQuoteItem> items;
   final bool fromPageImages;
   final int pageCount;
+  final double? quotedTotal;
+  final double? discountedTotal;
+  final double? discountPercent;
 }
 
 class CompetitorCompareReport {
@@ -124,16 +131,7 @@ class CompetitorQuoteParser {
         return CompetitorQuoteParseResult(items: _readableItems(fromSheet));
       }
     }
-    String extracted = '';
-    try {
-      extracted = DocumentReader.fromBytes(bytes, fileName).text;
-    } catch (_) {
-      extracted = '';
-    }
-    if (competitorQuoteTextLooksUnreadable(extracted)) {
-      return const CompetitorQuoteParseResult(items: []);
-    }
-    return CompetitorQuoteParseResult(items: parseText(extracted, catalog));
+    return _parseExtracted(_extractQuoteText(bytes, fileName), catalog);
   }
 
   Future<CompetitorQuoteParseResult> parseAsync({
@@ -154,18 +152,14 @@ class CompetitorQuoteParser {
       }
     }
 
-    String extracted = '';
-    try {
-      extracted = DocumentReader.fromBytes(bytes, fileName).text;
-    } catch (_) {
-      extracted = '';
-    }
-    final extractedReadable = !competitorQuoteTextLooksUnreadable(extracted);
-    var items = extractedReadable ? parseText(extracted, catalog) : <CompetitorQuoteItem>[];
+    final extracted = _extractQuoteText(bytes, fileName);
+    var parsed = _parseExtracted(extracted, catalog);
+    var items = parsed.items;
 
-    final needsPageImages = kind == 'pdf' && (items.isEmpty || !extractedReadable);
+    final needsPageImages = kind == 'pdf' &&
+        (items.isEmpty || competitorQuoteTextLooksUnreadable(extracted));
     if (!needsPageImages) {
-      return CompetitorQuoteParseResult(items: items);
+      return parsed;
     }
     if (readPdfPages == null) {
       return CompetitorQuoteParseResult(items: items);
@@ -173,15 +167,54 @@ class CompetitorQuoteParser {
 
     onProgress?.call('Reading each PDF page as an image…');
     final pages = await readPdfPages(bytes, onProgress ?? (_) {});
-    items = parseText(pages.text, catalog);
+    final fromPages = parseTextResult(pages.text, catalog);
     return CompetitorQuoteParseResult(
-      items: items,
+      items: fromPages.items,
       fromPageImages: true,
       pageCount: pages.pageCount,
+      quotedTotal: fromPages.quotedTotal,
+      discountedTotal: fromPages.discountedTotal,
+      discountPercent: fromPages.discountPercent,
+    );
+  }
+
+  String _extractQuoteText(Uint8List bytes, String fileName) {
+    final kind = DocumentReader.kindForName(fileName);
+    if (kind == 'pdf') {
+      final reading = extractPdfReadingText(bytes);
+      if (reading.trim().isNotEmpty) return reading;
+    }
+    try {
+      return DocumentReader.fromBytes(bytes, fileName).text;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  CompetitorQuoteParseResult _parseExtracted(String extracted, EstimateCatalog? catalog) {
+    if (extracted.trim().isEmpty) return const CompetitorQuoteParseResult(items: []);
+    final parsed = parseTextResult(extracted, catalog);
+    if (parsed.items.isNotEmpty) return parsed;
+    if (competitorQuoteTextLooksUnreadable(extracted)) {
+      return const CompetitorQuoteParseResult(items: []);
+    }
+    return parsed;
+  }
+
+  CompetitorQuoteParseResult parseTextResult(String text, EstimateCatalog? catalog) {
+    final items = parseText(text, catalog);
+    final totals = _quoteTotals(text);
+    return CompetitorQuoteParseResult(
+      items: items,
+      quotedTotal: totals.$1,
+      discountedTotal: totals.$2,
+      discountPercent: totals.$3,
     );
   }
 
   List<CompetitorQuoteItem> parseText(String text, EstimateCatalog? catalog) {
+    final numbered = _parseNumberedBoq(text, catalog);
+    if (numbered.length >= 3) return _readableItems(numbered);
     final items = <CompetitorQuoteItem>[];
     var workType = '';
     var area = '';
@@ -395,6 +428,270 @@ class CompetitorQuoteParser {
       amount: amount,
     );
   }
+
+  List<CompetitorQuoteItem> _parseNumberedBoq(String text, EstimateCatalog? catalog) {
+    final compact = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (compact.isEmpty) return const [];
+    final tail = RegExp(
+      r'(\d[\d,]*(?:\.\d+)?)\s+(\d[\d,]*(?:\.\d+)?)\s+(SQ\s*FT|SQFT|SFT|NOS?|PCS?|RFT|LS|LUMPSUM|LUMSUM)\s+(\d[\d,]*(?:\.\d+)?)',
+      caseSensitive: false,
+    );
+    final matches = tail.allMatches(compact).toList();
+    if (matches.length < 3) return const [];
+    final items = <CompetitorQuoteItem>[];
+    var cursor = 0;
+    var area = '';
+    var workType = '';
+    for (final match in matches) {
+      final qty = parseNumber(match.group(1));
+      final rate = parseNumber(match.group(2));
+      final amount = parseNumber(match.group(4));
+      if (qty == null || rate == null || amount == null) {
+        cursor = match.end;
+        continue;
+      }
+      if (qty == 0 && rate == 0) {
+        cursor = match.end;
+        continue;
+      }
+      final product = qty * rate;
+      if (amount > 0 && product > 0) {
+        final error = (product - amount).abs() / amount;
+        if (error > 0.05) {
+          cursor = match.end;
+          continue;
+        }
+      }
+      var prefix = compact.substring(cursor, match.start).trim();
+      final labels = _ingestBoqLabels(prefix, catalog);
+      if (labels.$1.isNotEmpty) workType = labels.$1;
+      if (labels.$2.isNotEmpty) area = labels.$2;
+      prefix = _stripBoqNoise(prefix);
+      final serial = RegExp(r'(\d{1,2})\s+(.*)$').firstMatch(prefix);
+      final rawName = (serial?.group(2) ?? prefix).trim();
+      if (rawName.isEmpty) {
+        cursor = match.end;
+        continue;
+      }
+      final title = _boqTitle(rawName);
+      final inferred = inferCompetitorWorkType(rawName, catalog) ?? workType;
+      final inferredArea = area.isNotEmpty ? area : (inferCompetitorArea(rawName, catalog) ?? '');
+      items.add(
+        CompetitorQuoteItem(
+          name: title,
+          workType: inferred,
+          area: inferredArea,
+          specification: rawName,
+          unit: _normalizeUnit(match.group(3)!),
+          quantity: qty,
+          unitRate: rate,
+          amount: amount,
+        ),
+      );
+      if (inferred.isNotEmpty) workType = inferred;
+      cursor = match.end;
+    }
+    return items;
+  }
+}
+
+(double?, double?, double?) _quoteTotals(String text) {
+  final compact = text.replaceAll(RegExp(r'\s+'), ' ');
+  final discount = RegExp(
+    r'AFTER\s+(\d+(?:\.\d+)?)%\s+DISCOUNT\s+(\d[\d,]*)',
+    caseSensitive: false,
+  ).firstMatch(compact);
+  final totals = <double>[];
+  for (final match in RegExp(r'\bTOTAL\s+(\d[\d,]*)', caseSensitive: false).allMatches(compact)) {
+    final before = match.start >= 4 ? compact.substring(match.start - 4, match.start).toUpperCase() : '';
+    if (before.endsWith('SUB ')) continue;
+    final value = parseNumber(match.group(1));
+    if (value != null) totals.add(value);
+  }
+  return (
+    totals.isEmpty ? null : totals.last,
+    parseNumber(discount?.group(2)),
+    parseNumber(discount?.group(1)),
+  );
+}
+
+(String, String) _ingestBoqLabels(String prefix, EstimateCatalog? catalog) {
+  var workType = '';
+  var area = '';
+  final upper = prefix.toUpperCase();
+  const sections = <(String, String, String)>[
+    ('ELECTRICAL WORKS', 'Electrical Works', ''),
+    ('CIVIL WORK', 'Flooring', ''),
+    ('CABIN PARTITIONS', 'Partition and Glass', ''),
+    ('PARTITION AND DOOR', 'Partition and Glass', ''),
+    ('DIRECTOR CABIN', 'Furniture', 'Director Room'),
+    ('MD CABIN', 'Furniture', 'Director Room'),
+    ('CONFERENECE ROOM', 'Furniture', 'Conference'),
+    ('CONFERENCE ROOM', 'Furniture', 'Conference'),
+    ('MEETING ROOM', 'Furniture', 'Meeting'),
+    ('CABINS FOR SENIOR OFFICERS', 'Furniture', 'Cabin'),
+    ('WORKSTATION AREA', 'Furniture', 'Open Workstation'),
+    ('POD CAST STUDIO', 'Furniture', 'Video pods'),
+    ('ZOOM VIDEO POD', 'Furniture', 'Video pods'),
+    ('RECEPTION AREA', 'Furniture', 'Reception Area'),
+    ('PANTRY', 'Furniture', 'Pantry'),
+  ];
+  for (final section in sections) {
+    if (upper.contains(section.$1)) {
+      workType = section.$2;
+      if (section.$3.isNotEmpty) area = section.$3;
+    }
+  }
+  final catalogType = _matchWorkType(prefix, catalog);
+  if (catalogType != null && prefix.trim().length < 48) workType = catalogType.name;
+  final catalogArea = _matchArea(prefix, catalog);
+  if (catalogArea != null && prefix.trim().length < 48) area = catalogArea;
+  return (workType, area);
+}
+
+String _stripBoqNoise(String prefix) {
+  var value = prefix;
+  const junk = [
+    r'S\.?No\.?\s+Description\s+Qty\s+Rate\s+Image\s+UOM\s+Amount',
+    r'Quotation for Mr\..{0,160}Noida',
+    r'Fullyfurnished Estiamate For Office',
+    r'\bSUB TOTAL\b',
+    r'\bCIVIL WORK\b',
+    r'\bELECTRICAL WORKS\b',
+    r'\bCABIN PARTITIONS\b',
+    r'\bPARTITION AND DOOR\b[^\d]{0,40}',
+    r'\bDIRECTOR CABIN\b',
+    r'\bMD Cabin\s+\d+\b',
+    r'\bCONFERENECE ROOM\b',
+    r'\bCONFERENCE ROOM\b',
+    r'\bMEETING ROOM\b',
+    r'\bCABINS FOR SENIOR OFFICERS\b',
+    r'\bWORKSTATION AREA\b',
+    r'\bPOD CAST STUDIO\b',
+    r'\bZOOM VIDEO POD ROOM\b',
+    r'\bRECEPTION AREA\b',
+    r'\bPANTRY\b',
+    r'Please don.?t hesitate.{0,80}',
+    r'Payment and other conditions:.{0,40}',
+    r'Tax Extra as per Actual\.',
+    r'\bPage \d+ of \d+\b',
+    r'\d{5,}',
+  ];
+  for (final pattern in junk) {
+    value = value.replaceAll(RegExp(pattern, caseSensitive: false), ' ');
+  }
+  return value.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+String? inferCompetitorWorkType(String text, EstimateCatalog? catalog) {
+  final catalogType = _matchWorkType(text, catalog);
+  if (catalogType != null) return catalogType.name;
+  final lower = text.toLowerCase();
+  for (final entry in kCompetitorWorkAliases.entries) {
+    for (final alias in entry.value) {
+      if (lower.contains(alias)) return entry.key;
+    }
+  }
+  return null;
+}
+
+String? inferCompetitorArea(String text, EstimateCatalog? catalog) {
+  final catalogArea = _matchArea(text, catalog);
+  if (catalogArea != null) return catalogArea;
+  final lower = text.toLowerCase();
+  for (final entry in kCompetitorAreaAliases.entries) {
+    for (final alias in entry.value) {
+      if (lower.contains(alias)) return entry.key;
+    }
+  }
+  return null;
+}
+
+const kCompetitorWorkAliases = <String, List<String>>{
+  'Flooring': ['tile work', 'vitrified', 'kajaria', 'somany', 'pcc layer', 'water proof', 'waterproof'],
+  'Suspended Ceiling': ['fall ceiling', 'false ceiling', 'gypsum ceiling', 'gyproc', 'armstrong'],
+  'Wall Finishes': ['plaster off walls', 'pop punning', 'wall plaster'],
+  'Paint Works': ['paint work', 'emulsion paint', 'putty'],
+  'Electrical Works': ['electrical', 'conduiting', 'cat 6', 'led lights', 'led light'],
+  'HVAC': ['fcu', 'ahu', 'carrier', 'ac with duct', 'chilled water'],
+  'Fire Fighting': ['fire sprinkler', 'sprinkler', 'fire fighting'],
+  'Alarm System': ['smoke detector', 'detector', 'hooter', 'manual call'],
+  'Partition and Glass': ['glass partition', 'saint gobain', 'modi guard', 'gypsum partition', 'glass film'],
+  'Furniture': [
+    'boss table',
+    'boss chair',
+    'visitor chair',
+    'conference table',
+    'conference chair',
+    'meeting table',
+    'meeting chair',
+    'workstation',
+    'sofa',
+    'pantry',
+    'reception',
+    'blinds',
+    'storage',
+    'cabin table',
+  ],
+  'Toilet and Wet Areas': ['wet pantry', 'plumbing', 'sink'],
+};
+
+const kCompetitorAreaAliases = <String, List<String>>{
+  'Director Room': ['director cabin', 'md cabin', 'boss table', 'boss chair'],
+  'Conference': ['conference table', 'conference chair', 'conference room'],
+  'Meeting': ['meeting table', 'meeting chair', 'meeting room'],
+  'Open Workstation': ['workstation', 'mid-height chairs for workstation'],
+  'Video pods': ['pod room', 'pod cast', 'zoom video'],
+  'Pantry': ['wet pantry', 'pantry'],
+  'Reception Area': ['reception'],
+  'Cabin': ['senior officers', 'cabin -'],
+};
+
+String _boqTitle(String raw) {
+  final dash = RegExp(r'^(.{2,40}?)\s+-\s+').firstMatch(raw);
+  if (dash != null) return dash.group(1)!.trim();
+  final providing = RegExp(
+    r'^(.{3,40}?)\s+(Providing and Fixing|Supply of|Supply and installation)\b',
+    caseSensitive: false,
+  ).firstMatch(raw);
+  if (providing != null) return providing.group(1)!.trim();
+  final words = raw.split(RegExp(r'\s+'));
+  if (words.length <= 8) return raw.trim();
+  return words.take(8).join(' ').trim();
+}
+
+enum CompetitorMatchFocus { auto, rate, area, description, workScope }
+
+extension CompetitorMatchFocusX on CompetitorMatchFocus {
+  double get minScore => switch (this) {
+        CompetitorMatchFocus.rate => 0.38,
+        CompetitorMatchFocus.area => 0.36,
+        CompetitorMatchFocus.description => 0.34,
+        CompetitorMatchFocus.workScope => 0.4,
+        CompetitorMatchFocus.auto => 0.42,
+      };
+}
+
+CompetitorMatchFocus parseCompetitorMatchFocus(String? raw) {
+  return switch ((raw ?? '').trim().toLowerCase().replaceAll(' ', '')) {
+    'rate' || 'rates' || 'unitrate' => CompetitorMatchFocus.rate,
+    'area' || 'qty' || 'quantity' => CompetitorMatchFocus.area,
+    'description' || 'spec' || 'specification' => CompetitorMatchFocus.description,
+    'workscope' || 'scope' || 'worktype' => CompetitorMatchFocus.workScope,
+    _ => CompetitorMatchFocus.auto,
+  };
+}
+
+class CompetitorApplyResult {
+  const CompetitorApplyResult({
+    required this.ratesUpdated,
+    required this.quantitiesUpdated,
+    required this.scopesAdded,
+  });
+
+  final int ratesUpdated;
+  final int quantitiesUpdated;
+  final int scopesAdded;
 }
 
 class CompetitorCompare {
@@ -405,13 +702,14 @@ class CompetitorCompare {
     EstimateCatalog? catalog,
     bool fromPageImages = false,
     int pageCount = 0,
+    CompetitorMatchFocus focus = CompetitorMatchFocus.auto,
   }) {
     final gaps = <QuoteGap>[];
     final usedOurs = <String>{};
     final unmatched = <CompetitorQuoteItem>[];
 
     for (final item in theirs) {
-      final match = _bestOurLine(ours, item, catalog);
+      final match = _bestOurLine(ours, item, catalog, focus: focus);
       if (match == null) {
         unmatched.add(item);
         continue;
@@ -480,32 +778,31 @@ class CompetitorCompare {
     );
   }
 
-  EstimateLine? matchOurLine(EstimateDraft ours, CompetitorQuoteItem item, EstimateCatalog? catalog) {
-    return _bestOurLine(ours, item, catalog);
+  EstimateLine? matchOurLine(
+    EstimateDraft ours,
+    CompetitorQuoteItem item,
+    EstimateCatalog? catalog, {
+    CompetitorMatchFocus focus = CompetitorMatchFocus.auto,
+  }) {
+    return _bestOurLine(ours, item, catalog, focus: focus);
   }
 
-  EstimateLine? _bestOurLine(EstimateDraft ours, CompetitorQuoteItem item, EstimateCatalog? catalog) {
+  EstimateLine? _bestOurLine(
+    EstimateDraft ours,
+    CompetitorQuoteItem item,
+    EstimateCatalog? catalog, {
+    CompetitorMatchFocus focus = CompetitorMatchFocus.auto,
+  }) {
     EstimateLine? best;
     var score = 0.0;
     for (final line in ours.lines) {
-      var value = _similarity(line.name, item.name);
-      value = value < _similarity(line.description, item.name) ? _similarity(line.description, item.name) : value;
-      if (item.specification.isNotEmpty) {
-        final spec = _similarity(line.description, item.specification);
-        if (spec > value) value = spec;
-      }
-      if (line.workType.isNotEmpty && item.workType.isNotEmpty && _similarity(line.workType, item.workType) > 0.6) {
-        value += 0.15;
-      }
-      if ((line.area ?? '').isNotEmpty && item.area.isNotEmpty && _similarity(line.area!, item.area) > 0.6) {
-        value += 0.12;
-      }
+      final value = scoreCompetitorMatch(line, item, focus: focus);
       if (value > score) {
         score = value;
         best = line;
       }
     }
-    if (score < 0.42) return null;
+    if (score < focus.minScore) return null;
     return best;
   }
 
@@ -819,6 +1116,115 @@ bool _hasSimilarWork(EstimateDraft ours, String workType) {
     if (_similarity(line.workType, workType) >= 0.55) return true;
   }
   return false;
+}
+
+double scoreCompetitorMatch(
+  EstimateLine line,
+  CompetitorQuoteItem item, {
+  CompetitorMatchFocus focus = CompetitorMatchFocus.auto,
+}) {
+  final nameScore = [
+    _similarity(line.name, item.name),
+    _similarity(line.description, item.name),
+    _similarity(line.name, item.specification),
+    _similarity(line.description, item.specification),
+  ].reduce((a, b) => a > b ? a : b);
+  final scopeScore = [
+    _similarity(line.workType, item.workType),
+    _similarity(line.workType, item.name),
+    _similarity(line.name, item.workType),
+  ].reduce((a, b) => a > b ? a : b);
+  final areaScore = (line.area ?? '').isEmpty && item.area.isEmpty
+      ? 0.0
+      : _similarity(line.area ?? '', item.area.isEmpty ? item.name : item.area);
+  final unitBonus = line.unit.isNotEmpty && item.unit.isNotEmpty && _normalizeUnit(line.unit) == _normalizeUnit(item.unit)
+      ? 0.08
+      : 0.0;
+  final inferred = inferCompetitorWorkType('${item.name} ${item.specification} ${item.workType}', null);
+  final synonymBonus =
+      inferred != null && _similarity(line.workType, inferred) >= 0.5 ? 0.18 : 0.0;
+  return switch (focus) {
+    CompetitorMatchFocus.rate => nameScore * 0.55 + scopeScore * 0.2 + unitBonus + synonymBonus,
+    CompetitorMatchFocus.area => areaScore * 0.55 + nameScore * 0.3 + synonymBonus,
+    CompetitorMatchFocus.description => nameScore * 0.75 + scopeScore * 0.1 + synonymBonus,
+    CompetitorMatchFocus.workScope => scopeScore * 0.5 + nameScore * 0.35 + synonymBonus + unitBonus,
+    CompetitorMatchFocus.auto => nameScore * 0.55 + scopeScore * 0.2 + areaScore * 0.12 + unitBonus + synonymBonus,
+  };
+}
+
+CompetitorApplyResult applyCompetitorToDraft({
+  required EstimateDraft draft,
+  required List<CompetitorQuoteItem> items,
+  EstimateCatalog? catalog,
+  bool rates = false,
+  bool quantities = false,
+  bool addMissing = false,
+  CompetitorMatchFocus focus = CompetitorMatchFocus.auto,
+}) {
+  final matcher = CompetitorCompare();
+  final used = <String>{};
+  var ratesUpdated = 0;
+  var quantitiesUpdated = 0;
+  var scopesAdded = 0;
+  for (final item in items) {
+    if (competitorQuoteItemLooksUnreadable(item)) continue;
+    final match = matcher.matchOurLine(draft, item, catalog, focus: focus);
+    if (match == null) {
+      if (!addMissing) continue;
+      if ((item.unitRate == null || item.unitRate == 0) && (item.quantity == null || item.quantity == 0)) {
+        continue;
+      }
+      draft.addLine(_lineFromCompetitor(item, catalog));
+      scopesAdded += 1;
+      continue;
+    }
+    if (!used.add(match.id)) continue;
+    draft.updateLine(match.id, (line) {
+      if (rates && item.unitRate != null && item.unitRate! > 0) {
+        line.unitRate = item.unitRate;
+        line.source = LineSource.user;
+        ratesUpdated += 1;
+      }
+      if (quantities && item.quantity != null && item.quantity! > 0) {
+        line.quantity = item.quantity;
+        line.suggestedQuantity = item.quantity;
+        line.quantityConfirmed = true;
+        quantitiesUpdated += 1;
+      }
+    }, notify: false);
+  }
+  if (ratesUpdated > 0 || quantitiesUpdated > 0 || scopesAdded > 0) {
+    draft.normalizeScopeSeries(notify: true);
+  }
+  return CompetitorApplyResult(
+    ratesUpdated: ratesUpdated,
+    quantitiesUpdated: quantitiesUpdated,
+    scopesAdded: scopesAdded,
+  );
+}
+
+EstimateLine _lineFromCompetitor(CompetitorQuoteItem item, EstimateCatalog? catalog) {
+  final typeName = item.workType.isNotEmpty
+      ? item.workType
+      : inferCompetitorWorkType('${item.name} ${item.specification}', catalog) ?? item.name;
+  final type = _matchWorkType(typeName, catalog);
+  return EstimateLine(
+    id: 'cmp_${DateTime.now().microsecondsSinceEpoch}_${item.name.hashCode.abs()}',
+    workTypeId: type?.id ?? 'name:${typeName.toLowerCase()}',
+    workType: type?.name ?? typeName,
+    serialNo: type?.serialNo ?? 99,
+    scopeId: catalogSlug(item.name),
+    name: item.name,
+    description: item.specification == item.name ? '' : item.specification,
+    unit: item.unit.isEmpty ? 'pcs' : item.unit,
+    area: item.area.isEmpty ? null : item.area,
+    quantity: item.quantity,
+    suggestedQuantity: item.quantity,
+    quantityConfirmed: item.quantity != null,
+    unitRate: item.unitRate,
+    source: LineSource.user,
+    custom: true,
+  );
 }
 
 double _similarity(String a, String b) {

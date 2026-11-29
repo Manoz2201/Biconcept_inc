@@ -11,9 +11,13 @@ import '../data/app_update_service.dart';
 import '../data/app_version.dart';
 import '../data/appwrite_auto_sync.dart';
 import '../data/appwrite_backend.dart';
+import '../data/appwrite_sync.dart';
 import '../data/cache_backup.dart';
 import '../data/catalog_repository.dart';
 import '../data/local_cache.dart';
+import '../data/pin_store.dart';
+import '../features/auth/domain/pin_access.dart';
+import '../features/auth/presentation/widgets/pin_reset_dialog.dart';
 import '../agent/gemini_client.dart';
 import '../agent/workers_ai_proxy.dart';
 import '../data/caller_id_service.dart';
@@ -33,6 +37,7 @@ import 'estimate_pdf_recover.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'widgets/estimate_company_logo.dart';
+import 'widgets/app_pull_to_sync.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, this.embedded = false, this.onAppDataChanged});
@@ -57,6 +62,11 @@ class SettingsPageState extends State<SettingsPage> {
   final _phone = TextEditingController();
   final _gst = TextEditingController();
   final _hvacGst = TextEditingController();
+  final _pinA = TextEditingController();
+  final _pinB = TextEditingController();
+  final _pinV = TextEditingController();
+  bool _obscurePins = true;
+  bool _pinsSaving = false;
   bool _loading = true;
   bool _obscure = true;
   bool _syncBusy = false;
@@ -83,6 +93,8 @@ class SettingsPageState extends State<SettingsPage> {
   String _geminiModel = SettingsStore.defaultGeminiModel;
   String _estimateLogoFileId = '';
   bool _estimateLogoBusy = false;
+  bool _cliAppwriteKey = false;
+  var _listenersBound = false;
 
   @override
   void initState() {
@@ -115,6 +127,8 @@ class SettingsPageState extends State<SettingsPage> {
   }
 
   void _listenForAutoSave() {
+    if (_listenersBound) return;
+    _listenersBound = true;
     _brand.addListener(_scheduleCompanySave);
     _address.addListener(_scheduleCompanySave);
     _phone.addListener(_scheduleCompanySave);
@@ -123,6 +137,7 @@ class SettingsPageState extends State<SettingsPage> {
     _cfAccount.addListener(_scheduleAgentSave);
     _cfToken.addListener(_scheduleAgentSave);
     _geminiKey.addListener(_scheduleAgentSave);
+    _appwriteKey.addListener(_scheduleAppwriteKeySave);
     _ghToken.addListener(_scheduleGithubSave);
   }
 
@@ -169,6 +184,7 @@ class SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _load() async {
+    _hydrating = true;
     final prefs = await LocalCache.instance.loadPrefs();
     await CatalogRepository.instance.load();
     if (!mounted) return;
@@ -179,8 +195,9 @@ class SettingsPageState extends State<SettingsPage> {
     _geminiKey.text = gemini.apiKey;
     _geminiModel = gemini.model;
     final appwrite = await _store.loadAppwrite();
+    _cliAppwriteKey = await _store.hasCliAppwriteKey();
     if (AppwriteBackend.compiledApiKey.trim().isEmpty) {
-      _appwriteKey.text = appwrite.apiKey;
+      _appwriteKey.text = looksLikeAppwriteApiKey(appwrite.apiKey) ? appwrite.apiKey : '';
     }
     final github = await _store.loadGitHub();
     _ghToken.text = github.token;
@@ -189,10 +206,14 @@ class SettingsPageState extends State<SettingsPage> {
     _phone.text = prefs.companyPhone;
     _gst.text = prefs.gstPercent.toStringAsFixed(0);
     _hvacGst.text = prefs.hvacGstPercent.toStringAsFixed(0);
+    final pins = await PinStore().load();
+    _pinA.text = pins.a;
+    _pinB.text = pins.b;
+    _pinV.text = pins.v;
     _estimateLogoFileId = prefs.estimateLogoFileId.trim();
     _cachePath = CatalogRepository.instance.lastCachePath ?? await LocalCache.instance.catalogPath();
     _cacheSavedAt = CatalogRepository.instance.lastCatalogSave ?? prefs.savedAt;
-    _lastSyncedAt = AppwriteAutoSync.instance.lastSyncedAt ?? (await _store.loadAppwrite()).lastSyncedAt;
+    _lastSyncedAt = AppwriteAutoSync.instance.lastSyncedAt ?? appwrite.lastSyncedAt;
     final buildInfo = await AppBuildInfo.load();
     if (!mounted) return;
     setState(() {
@@ -220,6 +241,7 @@ class SettingsPageState extends State<SettingsPage> {
     _cfAccount.removeListener(_scheduleAgentSave);
     _cfToken.removeListener(_scheduleAgentSave);
     _geminiKey.removeListener(_scheduleAgentSave);
+    _appwriteKey.removeListener(_scheduleAppwriteKeySave);
     _ghToken.removeListener(_scheduleGithubSave);
     if (!_hydrating) {
       unawaited(_saveCompany(silent: true));
@@ -237,6 +259,9 @@ class SettingsPageState extends State<SettingsPage> {
     _phone.dispose();
     _gst.dispose();
     _hvacGst.dispose();
+    _pinA.dispose();
+    _pinB.dispose();
+    _pinV.dispose();
     _updates.close();
     AppwriteAutoSync.instance.removeListener(_onAutoSync);
     super.dispose();
@@ -250,7 +275,13 @@ class SettingsPageState extends State<SettingsPage> {
         ? Center(child: CircularProgressIndicator(color: AppColors.primary))
         : ListenableBuilder(
             listenable: CatalogRepository.instance,
-            builder: (context, _) => ListView(
+            builder: (context, _) => AppPullToSync(
+              onSynced: () async {
+                await _load();
+                await widget.onAppDataChanged?.call();
+              },
+              child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: EdgeInsets.fromLTRB(pad, compact ? 4 : 8, pad, compact ? AppBreakpoints.navClearance : 32),
               children: [
                 _hero(compact: compact),
@@ -258,6 +289,8 @@ class SettingsPageState extends State<SettingsPage> {
                 _versionCard(),
                 const SizedBox(height: 16),
                 const _AccountCard(),
+                const SizedBox(height: 16),
+                _pinCard(),
                 const SizedBox(height: 16),
                 const _ThemeCard(),
                 const SizedBox(height: 16),
@@ -297,6 +330,7 @@ class SettingsPageState extends State<SettingsPage> {
                     ],
                   ),
               ],
+            ),
             ),
           );
 
@@ -740,10 +774,9 @@ class SettingsPageState extends State<SettingsPage> {
           const Text('catalog storage', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           Text(
-            'Clients, estimates, catalog, company, realty, and calendar merge with Appwrite. Saves stay on this device first, then upload in the background.',
+            'Clients, estimates, catalog, company, realty, and calendar merge with Appwrite. The API key is stored on the company table. Saves stay on this device first, then upload in the background.',
             style: TextStyle(color: AppColors.muted, fontSize: 12, height: 1.4),
           ),
-          const SizedBox(height: 16),
           Row(
             children: [
               Expanded(child: _MiniStat(label: 'Items', value: '$items')),
@@ -785,6 +818,15 @@ class SettingsPageState extends State<SettingsPage> {
           ],
           const SizedBox(height: 14),
           if (AppwriteBackend.compiledApiKey.trim().isEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                _cliAppwriteKey
+                    ? 'A Standard API key (starts with standard_) is saved to the Appwrite company table. This PC can also use the Appwrite CLI key. Other devices pick it up on Sync Now.'
+                    : 'Paste a Standard API key from Appwrite Console → Overview → API keys. It is saved to the company table so every device can sync.',
+                style: TextStyle(color: AppColors.muted, fontSize: 12, height: 1.4),
+              ),
+            ),
             _LabeledField(
               label: 'Appwrite API key',
               child: TextField(
@@ -792,7 +834,7 @@ class SettingsPageState extends State<SettingsPage> {
                 obscureText: _obscure,
                 style: const TextStyle(fontFamily: 'Consolas', fontSize: 14),
                 decoration: _fieldDecoration(
-                  hint: 'Needed on PIN devices so cloud sync can run',
+                  hint: 'standard_… from Appwrite Console → API keys',
                   suffix: IconButton(
                     onPressed: () => setState(() => _obscure = !_obscure),
                     icon: Icon(
@@ -896,7 +938,7 @@ class SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Manoj Singharya uses Gemini for whole-app questions and actions (clients, estimates, realty, calendar). Cloudflare Workers AI is an optional fallback. The Gemini key is saved to the Appwrite company table.',
+            'Manoj Singharya is a Gemini agent for the whole app (clients, estimates, realty, calendar, competitor quotes, recover). Cloudflare Workers AI is unused. The Gemini key is saved to the Appwrite company table.',
             style: TextStyle(color: AppColors.muted),
           ),
           const SizedBox(height: 20),
@@ -927,7 +969,7 @@ class SettingsPageState extends State<SettingsPage> {
           Padding(
             padding: const EdgeInsets.only(left: 8, top: 6),
             child: Text(
-              'Preferred: gh secret set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN, then run the Appwrite workflow. Optional override: Workers AI API Token (not the Global API Key).',
+              'Cloudflare fields are leftover and not used by Manoj. Paste a Google AI Studio Gemini key below.',
               style: TextStyle(color: AppColors.muted, fontSize: 12),
             ),
           ),
@@ -1041,6 +1083,121 @@ class SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
+  }
+
+  Widget _pinCard() {
+    InputDecoration pinDecoration(String hint) {
+      return _fieldDecoration(
+        hint: hint,
+        suffix: IconButton(
+          onPressed: () => setState(() => _obscurePins = !_obscurePins),
+          icon: Icon(_obscurePins ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+        ),
+      );
+    }
+
+    Widget pinField(String label, TextEditingController controller) {
+      return _LabeledField(
+        label: label,
+        child: TextField(
+          controller: controller,
+          obscureText: _obscurePins,
+          keyboardType: TextInputType.number,
+          maxLength: 4,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          style: const TextStyle(letterSpacing: 4, fontWeight: FontWeight.w600),
+          decoration: pinDecoration('4 digits').copyWith(counterText: ''),
+        ),
+      );
+    }
+
+    return _SettingsCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.pin_outlined, size: 18, color: AppColors.primary),
+              const SizedBox(width: 8),
+              Text('STUDIO PINS', style: TextStyle(color: AppColors.primary, fontSize: 11, letterSpacing: 1.4)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text('A, B and V access', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Text(
+            'These 4-digit PINs unlock the app on every device. Saving or resetting them always asks for the universal key, then syncs to Appwrite.',
+            style: TextStyle(color: AppColors.muted, fontSize: 12, height: 1.4),
+          ),
+          const SizedBox(height: 16),
+          pinField('PIN A', _pinA),
+          const SizedBox(height: 12),
+          pinField('PIN B', _pinB),
+          const SizedBox(height: 12),
+          pinField('PIN V', _pinV),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _pinsSaving ? null : _savePins,
+                icon: _pinsSaving
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.save_outlined, size: 18),
+                label: Text(_pinsSaving ? 'Saving…' : 'Save PINs'),
+              ),
+              TextButton(
+                onPressed: _resetPinsWithKey,
+                child: const Text('Reset with universal key'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _savePins() async {
+    final key = await showPinUniversalKeyDialog(
+      context,
+      title: 'Save studio PINs',
+      message: 'Enter the universal key to save PIN A, B, and V.',
+      actionLabel: 'Save PINs',
+    );
+    if (key == null || !mounted) return;
+    setState(() => _pinsSaving = true);
+    try {
+      await PinStore().save(
+        PinCodes(a: _pinA.text, b: _pinB.text, v: _pinV.text),
+        universalKey: key,
+      );
+      unawaited(AppwriteAutoSync.instance.syncNow(silent: true));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('PINs saved and syncing to Appwrite.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$error'.replaceFirst('FormatException: ', ''))),
+      );
+    } finally {
+      if (mounted) setState(() => _pinsSaving = false);
+    }
+  }
+
+  Future<void> _resetPinsWithKey() async {
+    final codes = await showPinResetDialog(context);
+    if (codes == null || !mounted) return;
+    _pinA.text = codes.a;
+    _pinB.text = codes.b;
+    _pinV.text = codes.v;
+    unawaited(AppwriteAutoSync.instance.syncNow(silent: true));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('PINs reset and syncing to Appwrite.')),
+    );
+    setState(() {});
   }
 
   Widget _companyCard({required bool compact}) {
@@ -1562,7 +1719,11 @@ class SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
       if (result == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Cloud sync is not available on this device')),
+          const SnackBar(
+            content: Text(
+              'Add a Standard Appwrite API key (starts with standard_) from Console → Overview → API keys.',
+            ),
+          ),
         );
         return;
       }

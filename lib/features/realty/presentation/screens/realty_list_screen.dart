@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../../core/widgets/permission_gate.dart';
 import '../../../../theme/app_theme.dart';
+import '../../../../ui/widgets/app_pull_to_sync.dart';
 import '../../../rbac/domain/permission.dart';
 import '../../domain/realty_models.dart';
 import '../realty_providers.dart';
@@ -141,18 +142,24 @@ class _RealtyListScreenState extends ConsumerState<RealtyListScreen> {
                   ),
                 const SizedBox(height: 8),
                 Expanded(
-                  child: _buyers
-                      ? _BuyersPane(
-                          projects: projects,
-                          query: _search.text.trim().toLowerCase(),
-                          compact: compact,
-                        )
-                      : _ProjectsPane(
-                          projects: projects,
-                          query: _search.text.trim().toLowerCase(),
-                          type: _type,
-                          compact: compact,
-                        ),
+                  child: AppPullToSync(
+                    onSynced: () async {
+                      ref.invalidate(realtyProjectsProvider);
+                      ref.invalidate(realtyInterestsProvider);
+                    },
+                    child: _buyers
+                        ? _BuyersPane(
+                            projects: projects,
+                            query: _search.text.trim().toLowerCase(),
+                            compact: compact,
+                          )
+                        : _ProjectsPane(
+                            projects: projects,
+                            query: _search.text.trim().toLowerCase(),
+                            type: _type,
+                            compact: compact,
+                          ),
+                  ),
                 ),
               ],
             );
@@ -188,15 +195,20 @@ class _ProjectsPane extends StatelessWidget {
           project,
     ];
     if (filtered.isEmpty) {
-      return Center(
-        child: Text(
-          'No real-estate projects yet. Add a project to start inventory.',
-          style: TextStyle(color: AppColors.muted),
-          textAlign: TextAlign.center,
-        ),
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          const SizedBox(height: 120),
+          Text(
+            'No real-estate projects yet. Add a project to start inventory.',
+            style: TextStyle(color: AppColors.muted),
+            textAlign: TextAlign.center,
+          ),
+        ],
       );
     }
     return ListView.separated(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: EdgeInsets.fromLTRB(16, 8, 16, compact ? AppBreakpoints.navClearance : 88),
       itemCount: filtered.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
@@ -249,15 +261,20 @@ class _BuyersPane extends ConsumerWidget {
               interest,
         ];
         if (filtered.isEmpty) {
-          return Center(
-            child: Text(
-              'No buyer interests yet. Add a buyer and mark the units they want.',
-              style: TextStyle(color: AppColors.muted),
-              textAlign: TextAlign.center,
-            ),
+          return ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: [
+              const SizedBox(height: 120),
+              Text(
+                'No buyer interests yet. Add a buyer and mark the units they want.',
+                style: TextStyle(color: AppColors.muted),
+                textAlign: TextAlign.center,
+              ),
+            ],
           );
         }
         return ListView.separated(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(16, 8, 16, compact ? AppBreakpoints.navClearance : 88),
           itemCount: filtered.length,
           separatorBuilder: (_, _) => const SizedBox(height: 10),
