@@ -192,6 +192,11 @@ class CatalogTools {
               'items': {'type': 'string'},
               'description': 'Full OTHER TERMS AND CONDITIONS clauses for the quotation',
             },
+            'includeGst': {
+              'type': 'boolean',
+              'description':
+                  'If false, quoted total excludes GST and a transparency note is added for the client',
+            },
           },
         },
       },
@@ -305,7 +310,8 @@ class CatalogTools {
       'type': 'function',
       'function': {
         'name': 'navigate',
-        'description': 'Open an app screen: dashboard, estimates, clients, calendar, rate_card, settings, or quotation.',
+        'description':
+            'Open an app screen: dashboard, estimates, clients, realty, calendar, rate_card, settings, or quotation.',
         'parameters': {
           'type': 'object',
           'properties': {
@@ -617,6 +623,9 @@ Ask which client and which work scope before create_estimate. Open or create an 
       if (raw is List) {
         item.setTermsAndConditions([for (final term in raw) term.toString()]);
       }
+    }
+    if (args.containsKey('includeGst')) {
+      item.setIncludeGst(args['includeGst'] == true);
     }
     return jsonEncode({'ok': true, 'estimate': appSnapshot()});
   }

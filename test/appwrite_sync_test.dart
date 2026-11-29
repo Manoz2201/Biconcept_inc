@@ -1,6 +1,8 @@
 import 'package:biconcept/data/appwrite_backend.dart';
 import 'package:biconcept/data/appwrite_sync.dart';
 import 'package:biconcept/data/local_cache.dart';
+import 'package:biconcept/data/studio_cloud.dart';
+import 'package:biconcept/features/realty/domain/realty_models.dart';
 import 'package:biconcept/models/client_record.dart';
 import 'package:biconcept/models/estimate_document.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -191,5 +193,65 @@ void main() {
     final newer = AppPrefsCache(brand: 'New', savedAt: DateTime.utc(2026, 8, 20));
     expect(mergeCompanyPrefs(older, newer).brand, 'New');
     expect(mergeCompanyPrefs(newer, older).brand, 'New');
+  });
+
+  test('realty row round-trips through payload JSON', () {
+    final project = RealtyProject(
+      id: 'rp1',
+      name: 'Sector 150',
+      city: 'Noida',
+      type: RealtyProjectType.residential,
+      updatedAt: DateTime.utc(2026, 8, 20, 6),
+      units: [
+        RealtyInventoryUnit(
+          id: 'u1',
+          projectId: 'rp1',
+          unitNumber: 'A-1',
+          price: 12000000,
+        ),
+      ],
+    );
+    final restored = realtyFromAppwriteRow(realtyToAppwriteRow(project));
+    expect(restored.id, 'rp1');
+    expect(restored.name, 'Sector 150');
+    expect(restored.units, hasLength(1));
+    expect(restored.units.first.unitNumber, 'A-1');
+  });
+
+  test('mergeRealtyProjects keeps the newer project by updatedAt', () {
+    final local = [
+      RealtyProject(id: 'rp1', name: 'Local', updatedAt: DateTime.utc(2026, 8, 20)),
+    ];
+    final remote = [
+      RealtyProject(id: 'rp1', name: 'Remote', updatedAt: DateTime.utc(2026, 1, 1)),
+      RealtyProject(id: 'rp2', name: 'Cloud only', updatedAt: DateTime.utc(2026, 8, 18)),
+    ];
+    final merged = mergeRealtyProjects(local, remote);
+    expect(merged.map((item) => item.id), containsAll(['rp1', 'rp2']));
+    expect(merged.firstWhere((item) => item.id == 'rp1').name, 'Local');
+  });
+
+  test('mergeOfficePayload unions events and prefers the newer snapshot on conflicts', () {
+    final local = {
+      'updatedAt': '2026-08-20T12:00:00.000Z',
+      'events': [
+        {'id': 'e1', 'title': 'Local meet', 'kind': 'meeting', 'start': '2026-08-21T09:00:00.000Z'},
+      ],
+      'installments': const [],
+      'payments': const [],
+    };
+    final remote = {
+      'updatedAt': '2026-08-01T12:00:00.000Z',
+      'events': [
+        {'id': 'e1', 'title': 'Remote meet', 'kind': 'meeting', 'start': '2026-08-21T09:00:00.000Z'},
+        {'id': 'e2', 'title': 'Follow-up', 'kind': 'followUp', 'start': '2026-08-22T09:00:00.000Z'},
+      ],
+      'installments': const [],
+      'payments': const [],
+    };
+    final merged = mergeOfficePayload(local, remote);
+    final events = (merged['events'] as List).cast<Map<String, dynamic>>();
+    expect(events.map((item) => item['id']), containsAll(['e1', 'e2']));
+    expect(events.firstWhere((item) => item['id'] == 'e1')['title'], 'Local meet');
   });
 }

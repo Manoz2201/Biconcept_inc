@@ -50,6 +50,19 @@ class GeminiPingResult {
   bool get ok => message.toLowerCase().startsWith('gemini is ready');
 }
 
+class GeminiFunctionCall {
+  const GeminiFunctionCall({required this.name, this.args = const {}});
+  final String name;
+  final Map<String, dynamic> args;
+}
+
+class GeminiTurn {
+  const GeminiTurn({this.text = '', this.functionCalls = const []});
+  final String text;
+  final List<GeminiFunctionCall> functionCalls;
+  bool get hasFunctionCalls => functionCalls.isNotEmpty;
+}
+
 class GeminiImagePart {
   const GeminiImagePart({required this.bytes, this.mimeType = 'image/png'});
   final Uint8List bytes;
@@ -91,6 +104,41 @@ class GeminiClient {
           images: images,
           json: json,
           timeout: timeout,
+        );
+      } catch (error) {
+        lastError = error;
+        if (!_isRetryable(error)) rethrow;
+      }
+    }
+    throw lastError ?? GeminiException('Gemini returned no text.');
+  }
+
+  Future<GeminiTurn> generateTurn({
+    required List<Map<String, dynamic>> contents,
+    List<Map<String, dynamic>> functionDeclarations = const [],
+    String system = '',
+    Duration timeout = const Duration(seconds: 90),
+    int maxOutputTokens = 4096,
+  }) async {
+    final key = apiKey.trim();
+    if (key.isEmpty) {
+      throw GeminiException('Add a Gemini API key in Settings to use the in-app agent.');
+    }
+    final models = <String>{
+      canonicalizeGeminiModel(model),
+      kGeminiFastModel,
+      ...kGeminiFallbackModels,
+    }.toList();
+    Object? lastError;
+    for (final id in models) {
+      try {
+        return await _postTurn(
+          modelId: id,
+          contents: contents,
+          functionDeclarations: functionDeclarations,
+          system: system,
+          timeout: timeout,
+          maxOutputTokens: maxOutputTokens,
         );
       } catch (error) {
         lastError = error;
@@ -225,6 +273,107 @@ class GeminiClient {
     return text.trim();
   }
 
+  Future<GeminiTurn> _postTurn({
+    required String modelId,
+    required List<Map<String, dynamic>> contents,
+    required List<Map<String, dynamic>> functionDeclarations,
+    required String system,
+    required Duration timeout,
+    required int maxOutputTokens,
+  }) async {
+    final uri = Uri(
+      scheme: 'https',
+      host: kGeminiHost,
+      pathSegments: ['v1beta', 'models', '$modelId:generateContent'],
+      queryParameters: {'key': apiKey.trim()},
+    );
+    Map<String, dynamic> body({required bool includeThinking}) {
+      return {
+        if (system.trim().isNotEmpty)
+          'systemInstruction': {
+            'parts': [
+              {'text': system.trim()},
+            ],
+          },
+        'contents': contents,
+        'generationConfig': {
+          'temperature': 0.2,
+          'maxOutputTokens': maxOutputTokens,
+          if (includeThinking) 'thinkingConfig': _thinkingConfig(modelId),
+        },
+        if (functionDeclarations.isNotEmpty)
+          'tools': [
+            {'functionDeclarations': functionDeclarations},
+          ],
+      };
+    }
+
+    late http.Response response;
+    try {
+      response = await _http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+            body: jsonEncode(body(includeThinking: true)),
+          )
+          .timeout(timeout);
+      if (response.statusCode == 400) {
+        response = await _http
+            .post(
+              uri,
+              headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+              body: jsonEncode(body(includeThinking: false)),
+            )
+            .timeout(timeout);
+      }
+    } on TimeoutException {
+      throw GeminiException('Gemini timed out ($modelId).');
+    } catch (error) {
+      if (error is GeminiException) rethrow;
+      throw GeminiException('Could not reach Gemini: $error');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw GeminiException(_httpMessage(response.statusCode, modelId, response.body));
+    }
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map) throw GeminiException('Gemini returned an unexpected payload.');
+    final turn = _turnFrom(Map<String, dynamic>.from(decoded));
+    if (turn.text.trim().isEmpty && turn.functionCalls.isEmpty) {
+      throw GeminiException('Gemini returned no text ($modelId).');
+    }
+    return turn;
+  }
+
+  GeminiTurn _turnFrom(Map<String, dynamic> body) {
+    final candidates = body['candidates'];
+    if (candidates is! List || candidates.isEmpty) return const GeminiTurn();
+    final first = candidates.first;
+    if (first is! Map) return const GeminiTurn();
+    final content = first['content'];
+    if (content is! Map) return const GeminiTurn();
+    final parts = content['parts'];
+    if (parts is! List) return const GeminiTurn();
+    final buffer = StringBuffer();
+    final calls = <GeminiFunctionCall>[];
+    for (final part in parts) {
+      if (part is! Map) continue;
+      if (part['text'] != null) buffer.write(part['text']);
+      final call = part['functionCall'];
+      if (call is Map) {
+        final name = call['name']?.toString().trim() ?? '';
+        if (name.isEmpty) continue;
+        final rawArgs = call['args'];
+        calls.add(
+          GeminiFunctionCall(
+            name: name,
+            args: rawArgs is Map ? Map<String, dynamic>.from(rawArgs) : const {},
+          ),
+        );
+      }
+    }
+    return GeminiTurn(text: buffer.toString().trim(), functionCalls: calls);
+  }
+
   Map<String, dynamic> _thinkingConfig(String modelId) {
     final id = modelId.toLowerCase();
     if (id.contains('lite') || id.contains('3.6-flash')) {
@@ -292,6 +441,47 @@ class GeminiClient {
   }
 
   void close() => _http.close();
+}
+
+List<Map<String, dynamic>> geminiFunctionDeclarations(List<Map<String, dynamic>> openAiTools) {
+  return [
+    for (final tool in openAiTools)
+      if (tool['function'] is Map) _geminiFunction(Map<String, dynamic>.from(tool['function'] as Map)),
+  ];
+}
+
+Map<String, dynamic> _geminiFunction(Map<String, dynamic> function) {
+  return {
+    'name': function['name'],
+    'description': function['description'] ?? '',
+    'parameters': geminiJsonSchema(function['parameters']),
+  };
+}
+
+Map<String, dynamic> geminiJsonSchema(dynamic raw) {
+  if (raw is! Map) {
+    return {'type': 'OBJECT', 'properties': <String, dynamic>{}};
+  }
+  final map = Map<String, dynamic>.from(raw);
+  final type = (map['type']?.toString() ?? 'object').toUpperCase();
+  final out = <String, dynamic>{
+    'type': switch (type) {
+      'STRING' || 'NUMBER' || 'INTEGER' || 'BOOLEAN' || 'ARRAY' || 'OBJECT' => type,
+      _ => 'OBJECT',
+    },
+  };
+  if (map['description'] != null) out['description'] = map['description'];
+  if (map['properties'] is Map) {
+    out['properties'] = {
+      for (final entry in Map<String, dynamic>.from(map['properties'] as Map).entries)
+        entry.key.toString(): geminiJsonSchema(entry.value),
+    };
+  }
+  if (map['items'] != null) out['items'] = geminiJsonSchema(map['items']);
+  if (map['required'] is List) {
+    out['required'] = [for (final item in map['required'] as List) item.toString()];
+  }
+  return out;
 }
 
 String extractJsonObject(String raw) {

@@ -10,8 +10,13 @@ import '../data/client_store.dart';
 import '../data/draft_store.dart';
 import '../data/local_cache.dart';
 import '../data/schedule.dart';
+import '../data/estimate_revisions.dart';
 import '../data/settings_store.dart';
+import '../features/realty/data/realty_interest_store.dart';
+import '../features/realty/data/realty_store.dart';
+import '../features/realty/domain/realty_models.dart';
 import '../models/client_record.dart';
+import '../models/estimate_document.dart';
 import '../models/office_models.dart';
 import '../util/when.dart';
 import 'agent_service.dart';
@@ -25,6 +30,8 @@ class AppTools {
   final ClientStore _clients = ClientStore();
   final DraftStore _drafts = DraftStore();
   final AppwriteSync _appwrite = AppwriteSync();
+  final RealtyStore _realty = RealtyStore();
+  final RealtyInterestStore _realtyInterests = RealtyInterestStore();
 
   AgentActions? get actions => catalogTools.actions;
 
@@ -329,7 +336,7 @@ class AppTools {
       'function': {
         'name': 'query_database',
         'description':
-            'Query Appwrite cloud tables: clients, estimates, company, catalog. Use for live cloud data.',
+            'Query Appwrite cloud tables: clients, estimates, company, catalog, realty, realty_interests, office. Use for live cloud data.',
         'parameters': {
           'type': 'object',
           'properties': {
@@ -345,8 +352,89 @@ class AppTools {
       'type': 'function',
       'function': {
         'name': 'sync_cloud',
-        'description': 'Sync local clients, estimates, catalog, and company with Appwrite now.',
+        'description': 'Sync local clients, estimates, catalog, company, realty, and calendar with Appwrite now.',
         'parameters': {'type': 'object', 'properties': {}},
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'app_overview',
+        'description':
+            'Counts and recent items across clients, estimates, realty projects, calendar, and company.',
+        'parameters': {'type': 'object', 'properties': {}},
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'list_realty_projects',
+        'description': 'List real-estate projects with inventory counts.',
+        'parameters': {'type': 'object', 'properties': {}},
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'get_realty_project',
+        'description': 'Get one real-estate project and its inventory units by id or name.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'id': {'type': 'string'},
+            'name': {'type': 'string'},
+          },
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'list_realty_interests',
+        'description': 'List buyer interest in realty projects or units. Filter by project or client.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'projectId': {'type': 'string'},
+            'client': {'type': 'string'},
+          },
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'save_realty_interest',
+        'description': 'Record a CRM client interest in a realty project or specific inventory units.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'client': {'type': 'string'},
+            'project': {'type': 'string', 'description': 'Project id or name'},
+            'unitIds': {
+              'type': 'array',
+              'items': {'type': 'string'},
+            },
+            'stage': {'type': 'string', 'description': 'interested, siteVisit, negotiation, booked, dropped'},
+            'note': {'type': 'string'},
+          },
+          'required': ['client', 'project'],
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'revise_estimate',
+        'description':
+            'Create a new revision of a quotation while keeping earlier revisions on record. Opens the new draft.',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'estimateId': {'type': 'string'},
+            'note': {'type': 'string'},
+          },
+        },
       },
     },
   ];
@@ -357,14 +445,16 @@ class AppTools {
         if (item['function'] is Map) (item['function'] as Map)['name']?.toString() ?? '',
     ].where((name) => name.isNotEmpty).join(', ');
     return '''
-You operate the full BiConcept app: dashboard, estimates, clients/CRM, calendar, accounts, rate card, settings, and quotations.
+You operate the full BiConcept app: dashboard, estimates, clients/CRM, realty inventory, calendar, accounts, rate card, settings, and quotations.
 Use tools for any in-app action the user asks for. Do not say you are only an estimator.
 Interview the user. Ask short questions; do not invent missing details.
 New client: ask name, then phone and project/site (email/address optional). Then save_client.
 New estimate: ask which client, then which work scope (gypsum, painting, HVAC…). search_rate_card if needed, then create_estimate with client and workScope. If the client is not in CRM, save_client first.
+GST: set_estimate_meta includeGst false when the client finds the inclusive total high; quoted total then excludes GST with a transparency note.
 Follow-up reminder: ask which client, when to remind, and Call/WhatsApp/Visit. Then add_client_follow_up so it is stored on the client and on the calendar with a notification.
+Realty: list_realty_projects, get_realty_project, list_realty_interests, save_realty_interest.
 Internet: web_search and web_fetch (built in). Prefer tools over guessing.
-Database: query_database for Appwrite tables clients, estimates, company, catalog. Use sync_cloud to pull/push.
+Database: app_overview for local counts; query_database for Appwrite tables clients, estimates, company, catalog, realty, realty_interests, office. Use sync_cloud to pull/push.
 Attached files: list_session_files, read_session_file, save_file_summary. PDF/Word/Excel text is also in session context — summarize when asked and save the summary.
 App tools: $names.
 Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
@@ -397,6 +487,9 @@ Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
             'chars': file.text.length,
             'hasSummary': file.summary.trim().isNotEmpty,
           },
+      ],
+      'realty': [
+        for (final project in (await _realty.list()).take(8)) _realtySummary(project),
       ],
     };
   }
@@ -461,6 +554,18 @@ Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
           return await _queryDatabase(args);
         case 'sync_cloud':
           return await _syncCloud();
+        case 'app_overview':
+          return await _appOverview();
+        case 'list_realty_projects':
+          return await _listRealtyProjects();
+        case 'get_realty_project':
+          return await _getRealtyProject(args);
+        case 'list_realty_interests':
+          return await _listRealtyInterests(args);
+        case 'save_realty_interest':
+          return await _saveRealtyInterest(args);
+        case 'revise_estimate':
+          return await _reviseEstimate(args);
         default:
           return await catalogTools.execute(name, argumentsJson);
       }
@@ -511,11 +616,18 @@ Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
       limit: limit,
     );
 
+    final realty = [
+      for (final project in await _realty.list())
+        if (_matches(needle, [project.name, project.city, project.location, project.developer]))
+          _realtySummary(project),
+    ].take(limit).toList();
+
     return jsonEncode({
       'query': query,
       'clients': clients,
       'estimates': estimates,
       'events': events,
+      'realty': realty,
       'scopes': [
         for (final scope in scopes)
           {
@@ -800,7 +912,8 @@ Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
     final settings = await SettingsStore().loadAppwrite();
     if (!settings.isConfigured) {
       return jsonEncode({
-        'error': 'Appwrite is not configured on this device. Add endpoint, project, database, and API key in Settings.',
+        'error':
+            'Cloud sync is not available on this device. Add an Appwrite API key in Settings. PIN unlock does not sign into Appwrite.',
       });
     }
     final table = args['table']?.toString().trim() ?? '';
@@ -820,11 +933,14 @@ Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
       if (result == null) {
         return jsonEncode({'error': 'Cloud sync is not available on this device'});
       }
-      return jsonEncode({
+        return jsonEncode({
         'ok': true,
         'clients': result.clients,
         'estimates': result.estimates,
         'catalogItems': result.catalogItems,
+        'realtyProjects': result.realtyProjects,
+        'realtyInterests': result.realtyInterests,
+        'officeEvents': result.officeEvents,
       });
     } catch (error) {
       return jsonEncode({'error': error.toString().replaceFirst('FormatException: ', '')});
@@ -880,6 +996,176 @@ Amounts are INR. ${CatalogTools.workersAiToolPrompt()}
     AgentSessionStore.instance.saveSummary(file.id, summary);
     return jsonEncode({'ok': true, 'id': file.id, 'name': file.name});
   }
+
+  Future<String> _appOverview() async {
+    final clients = await _clients.list();
+    final estimates = await _drafts.list();
+    final projects = await _realty.list();
+    final interests = await _realtyInterests.list();
+    await ScheduleService.instance.store.load();
+    final events = ScheduleService.instance.store.events;
+    final prefs = await LocalCache.instance.loadPrefs();
+    return jsonEncode({
+      'clients': clients.length,
+      'estimates': estimates.length,
+      'realtyProjects': projects.length,
+      'realtyUnits': [for (final project in projects) ...project.units].length,
+      'realtyInterests': interests.length,
+      'calendarEvents': events.length,
+      'recentClients': [for (final client in clients.take(8)) _clientSummary(client)],
+      'recentEstimates': [
+        for (final draft in estimates.take(8))
+          {
+            'id': draft.id,
+            'client': draft.client,
+            'project': draft.project,
+            'status': draft.status.name,
+            'includeGst': draft.includeGst,
+            'grandTotal': draft.totals.grandTotal,
+          },
+      ],
+      'realty': [for (final project in projects.take(8)) _realtySummary(project)],
+      'company': {
+        'brand': prefs.brand,
+        'phone': prefs.companyPhone,
+        'gstPercent': prefs.gstPercent,
+      },
+    });
+  }
+
+  Future<String> _listRealtyProjects() async {
+    final projects = await _realty.list();
+    return jsonEncode({
+      'count': projects.length,
+      'projects': [for (final project in projects) _realtySummary(project)],
+    });
+  }
+
+  Future<String> _getRealtyProject(Map<String, dynamic> args) async {
+    final project = await _findRealtyProject(id: args['id']?.toString(), name: args['name']?.toString());
+    if (project == null) return jsonEncode({'error': 'Realty project not found'});
+    return jsonEncode({'ok': true, 'project': project.toJson()});
+  }
+
+  Future<String> _listRealtyInterests(Map<String, dynamic> args) async {
+    var items = await _realtyInterests.list();
+    final projectId = args['projectId']?.toString().trim() ?? '';
+    if (projectId.isNotEmpty) {
+      items = [for (final item in items) if (item.projectId == projectId) item];
+    }
+    final clientNeedle = args['client']?.toString().trim().toLowerCase() ?? '';
+    if (clientNeedle.isNotEmpty) {
+      items = [
+        for (final item in items)
+          if (item.clientName.toLowerCase().contains(clientNeedle) || item.clientId == args['client']) item,
+      ];
+    }
+    return jsonEncode({
+      'count': items.length,
+      'interests': [
+        for (final item in items.take(40))
+          {
+            'id': item.id,
+            'clientId': item.clientId,
+            'clientName': item.clientName,
+            'projectId': item.projectId,
+            'unitIds': item.unitIds,
+            'stage': item.stage.name,
+            'note': item.note,
+          },
+      ],
+    });
+  }
+
+  Future<String> _saveRealtyInterest(Map<String, dynamic> args) async {
+    final client = await _findClient(name: args['client']?.toString(), id: args['client']?.toString());
+    if (client == null) {
+      return jsonEncode({'error': 'Add or name the CRM client first', 'need': 'client'});
+    }
+    final project = await _findRealtyProject(id: args['project']?.toString(), name: args['project']?.toString());
+    if (project == null) {
+      return jsonEncode({'error': 'Realty project not found', 'need': 'project'});
+    }
+    final unitIds = <String>[
+      for (final item in args['unitIds'] as List? ?? const [])
+        if (item.toString().trim().isNotEmpty) item.toString().trim(),
+    ];
+    final interest = RealtyBuyerInterest(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      clientId: client.id,
+      clientName: client.name,
+      clientPhone: client.phone,
+      clientEmail: client.email,
+      projectId: project.id,
+      unitIds: unitIds,
+      stage: RealtyInterestStage.fromName(args['stage']?.toString()),
+      note: args['note']?.toString() ?? '',
+    );
+    await _realtyInterests.save(interest);
+    await _changed();
+    return jsonEncode({
+      'ok': true,
+      'interest': {
+        'id': interest.id,
+        'clientName': interest.clientName,
+        'project': project.name,
+        'unitIds': interest.unitIds,
+        'stage': interest.stage.name,
+      },
+    });
+  }
+
+  Future<String> _reviseEstimate(Map<String, dynamic> args) async {
+    final id = args['estimateId']?.toString().trim() ?? catalogTools.draft?.id ?? '';
+    if (id.isEmpty) return jsonEncode({'error': 'Open or name an estimate first'});
+    final existing = await _drafts.list();
+    EstimateDraft? source;
+    for (final draft in existing) {
+      if (draft.id == id) source = draft;
+    }
+    source ??= catalogTools.draft?.id == id ? catalogTools.draft : null;
+    if (source == null) return jsonEncode({'error': 'Estimate not found'});
+    final next = await reviseEstimate(source, note: args['note']?.toString() ?? '', existing: existing);
+    catalogTools.draft = next;
+    await actions?.onOpenQuotation?.call(next);
+    await _changed();
+    return jsonEncode({
+      'ok': true,
+      'id': next.id,
+      'revision': next.revision,
+      'client': next.client,
+    });
+  }
+
+  Future<RealtyProject?> _findRealtyProject({String? id, String? name}) async {
+    final projects = await _realty.list();
+    final idNeedle = id?.trim() ?? '';
+    if (idNeedle.isNotEmpty) {
+      for (final project in projects) {
+        if (project.id == idNeedle) return project;
+      }
+    }
+    final nameNeedle = (name ?? id)?.trim().toLowerCase() ?? '';
+    if (nameNeedle.isEmpty) return null;
+    for (final project in projects) {
+      if (project.name.trim().toLowerCase() == nameNeedle) return project;
+    }
+    for (final project in projects) {
+      if (project.name.toLowerCase().contains(nameNeedle)) return project;
+    }
+    return null;
+  }
+
+  Map<String, dynamic> _realtySummary(RealtyProject project) => {
+        'id': project.id,
+        'name': project.name,
+        'type': project.type.name,
+        'city': project.city,
+        'location': project.location,
+        'units': project.units.length,
+        'available': project.availableCount,
+        'sold': project.soldCount,
+      };
 
   Future<ClientRecord?> _findClient({String? id, String? name, String? phone}) async {
     final clients = await _clients.list();

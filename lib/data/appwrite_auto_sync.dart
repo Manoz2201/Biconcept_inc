@@ -77,6 +77,31 @@ class AppwriteAutoSync extends ChangeNotifier {
         await _store.applyCentralCredentials(AppPrefsCache.fromJson(prefs));
       } catch (_) {}
     };
+    CloudHooks.afterRealtySave = (project) => _enqueueSilent(() async {
+          final settings = await _configured();
+          if (settings == null) return;
+          await _sync.upsertRealty(settings, project);
+        });
+    CloudHooks.afterRealtyDelete = (id) => _enqueueSilent(() async {
+          final settings = await _configured();
+          if (settings == null) return;
+          await _sync.deleteRealty(settings, id);
+        });
+    CloudHooks.afterRealtyInterestSave = (interest) => _enqueueSilent(() async {
+          final settings = await _configured();
+          if (settings == null) return;
+          await _sync.upsertRealtyInterest(settings, interest);
+        });
+    CloudHooks.afterRealtyInterestDelete = (id) => _enqueueSilent(() async {
+          final settings = await _configured();
+          if (settings == null) return;
+          await _sync.deleteRealtyInterest(settings, id);
+        });
+    CloudHooks.afterOfficeSave = (office) => _enqueueSilent(() async {
+          final settings = await _configured();
+          if (settings == null) return;
+          await _sync.upsertOffice(settings, office);
+        });
   }
 
   Future<void> ensureStarted() async {
@@ -106,7 +131,9 @@ class AppwriteAutoSync extends ChangeNotifier {
       final settings = await _configured();
       if (settings == null) {
         if (!silent) {
-          throw const FormatException('Cloud sync is not available on this device');
+          throw const FormatException(
+            'Add an Appwrite API key in Settings so this device can sync. PIN unlock does not sign into Appwrite.',
+          );
         }
         return null;
       }
@@ -195,6 +222,11 @@ class AppwriteAutoSync extends ChangeNotifier {
     CloudHooks.afterCatalogSave = null;
     CloudHooks.afterPrefsSave = null;
     CloudHooks.afterPrefsApplied = null;
+    CloudHooks.afterRealtySave = null;
+    CloudHooks.afterRealtyDelete = null;
+    CloudHooks.afterRealtyInterestSave = null;
+    CloudHooks.afterRealtyInterestDelete = null;
+    CloudHooks.afterOfficeSave = null;
   }
 }
 

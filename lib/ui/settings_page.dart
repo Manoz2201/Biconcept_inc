@@ -10,6 +10,7 @@ import '../core/widgets/permission_gate.dart';
 import '../data/app_update_service.dart';
 import '../data/app_version.dart';
 import '../data/appwrite_auto_sync.dart';
+import '../data/appwrite_backend.dart';
 import '../data/cache_backup.dart';
 import '../data/catalog_repository.dart';
 import '../data/local_cache.dart';
@@ -49,6 +50,7 @@ class SettingsPageState extends State<SettingsPage> {
   final _cfAccount = TextEditingController();
   final _cfToken = TextEditingController();
   final _geminiKey = TextEditingController();
+  final _appwriteKey = TextEditingController();
   final _ghToken = TextEditingController();
   final _brand = TextEditingController();
   final _address = TextEditingController();
@@ -71,6 +73,7 @@ class SettingsPageState extends State<SettingsPage> {
   Timer? _companySaveTimer;
   Timer? _agentSaveTimer;
   Timer? _githubSaveTimer;
+  Timer? _appwriteSaveTimer;
   bool _companySaving = false;
   bool _agentSaving = false;
   bool _tokenTesting = false;
@@ -149,6 +152,22 @@ class SettingsPageState extends State<SettingsPage> {
     });
   }
 
+  void _scheduleAppwriteKeySave() {
+    if (_hydrating) return;
+    _appwriteSaveTimer?.cancel();
+    _appwriteSaveTimer = Timer(const Duration(milliseconds: 700), () {
+      unawaited(_saveAppwriteKey());
+    });
+  }
+
+  Future<void> _saveAppwriteKey() async {
+    if (AppwriteBackend.compiledApiKey.trim().isNotEmpty) return;
+    final key = _appwriteKey.text.trim();
+    final current = await _store.loadAppwrite();
+    await _store.saveAppwrite(current.copyWith(apiKey: key));
+    unawaited(AppwriteAutoSync.instance.syncNow(silent: true));
+  }
+
   Future<void> _load() async {
     final prefs = await LocalCache.instance.loadPrefs();
     await CatalogRepository.instance.load();
@@ -159,6 +178,10 @@ class SettingsPageState extends State<SettingsPage> {
     final gemini = await _store.loadGemini();
     _geminiKey.text = gemini.apiKey;
     _geminiModel = gemini.model;
+    final appwrite = await _store.loadAppwrite();
+    if (AppwriteBackend.compiledApiKey.trim().isEmpty) {
+      _appwriteKey.text = appwrite.apiKey;
+    }
     final github = await _store.loadGitHub();
     _ghToken.text = github.token;
     _brand.text = prefs.brand;
@@ -188,6 +211,7 @@ class SettingsPageState extends State<SettingsPage> {
     _companySaveTimer?.cancel();
     _agentSaveTimer?.cancel();
     _githubSaveTimer?.cancel();
+    _appwriteSaveTimer?.cancel();
     _brand.removeListener(_scheduleCompanySave);
     _address.removeListener(_scheduleCompanySave);
     _phone.removeListener(_scheduleCompanySave);
@@ -201,10 +225,12 @@ class SettingsPageState extends State<SettingsPage> {
       unawaited(_saveCompany(silent: true));
       unawaited(_saveAgent(silent: true));
       unawaited(_persistGithubToken());
+      unawaited(_saveAppwriteKey());
     }
     _cfAccount.dispose();
     _cfToken.dispose();
     _geminiKey.dispose();
+    _appwriteKey.dispose();
     _ghToken.dispose();
     _brand.dispose();
     _address.dispose();
@@ -300,7 +326,7 @@ class SettingsPageState extends State<SettingsPage> {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 640),
                 child: Text(
-                  'Manage local caching, data redundancy, organizational defaults, and Cloudflare agent parameters.',
+                  'Local data syncs to Appwrite so every device can open the same clients, estimates, realty, and calendar.',
                   style: TextStyle(color: AppColors.muted, fontSize: compact ? 14 : 16, height: 1.4),
                 ),
               ),
@@ -712,6 +738,11 @@ class SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 8),
           const Text('catalog storage', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Text(
+            'Clients, estimates, catalog, company, realty, and calendar merge with Appwrite. Saves stay on this device first, then upload in the background.',
+            style: TextStyle(color: AppColors.muted, fontSize: 12, height: 1.4),
+          ),
           const SizedBox(height: 16),
           Row(
             children: [
@@ -753,6 +784,28 @@ class SettingsPageState extends State<SettingsPage> {
             Text(_cachePath, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: AppColors.muted, fontSize: 11)),
           ],
           const SizedBox(height: 14),
+          if (AppwriteBackend.compiledApiKey.trim().isEmpty) ...[
+            _LabeledField(
+              label: 'Appwrite API key',
+              child: TextField(
+                controller: _appwriteKey,
+                obscureText: _obscure,
+                style: const TextStyle(fontFamily: 'Consolas', fontSize: 14),
+                decoration: _fieldDecoration(
+                  hint: 'Needed on PIN devices so cloud sync can run',
+                  suffix: IconButton(
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                    icon: Icon(
+                      _obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                ),
+                onChanged: (_) => _scheduleAppwriteKeySave(),
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
@@ -843,7 +896,7 @@ class SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Manoj Singharya uses Cloudflare Workers AI. Production credentials are GitHub secrets copied onto the workers-ai-proxy function. Settings is only a local override when those secrets are missing.',
+            'Manoj Singharya uses Gemini for whole-app questions and actions (clients, estimates, realty, calendar). Cloudflare Workers AI is an optional fallback. The Gemini key is saved to the Appwrite company table.',
             style: TextStyle(color: AppColors.muted),
           ),
           const SizedBox(height: 20),
@@ -906,10 +959,10 @@ class SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 24),
           const Divider(),
           const SizedBox(height: 16),
-          Text('Gemini competitor compare', style: Theme.of(context).textTheme.titleMedium),
+          Text('Gemini (Manoj + competitor compare)', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           Text(
-            'Gemini Flash reads competitor PDFs as page images and writes a comparative estimate. The API key is saved to the Appwrite company table so every device can use it.',
+            'Gemini runs Manoj across the app and reads competitor PDFs as page images. The API key is saved to the Appwrite company table so every device can use it.',
             style: TextStyle(color: AppColors.muted),
           ),
           const SizedBox(height: 16),
@@ -1517,7 +1570,7 @@ class SettingsPageState extends State<SettingsPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Synced ${result.clients} clients, ${result.estimates} estimates and ${result.catalogItems} catalog items',
+            'Synced ${result.clients} clients, ${result.estimates} estimates, ${result.realtyProjects} realty projects, ${result.officeEvents} calendar events, and ${result.catalogItems} catalog items',
           ),
         ),
       );

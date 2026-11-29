@@ -290,6 +290,156 @@
             "indexes": []
         },
         {
+            "$id": "realty",
+            "$permissions": [
+                "read(\"team:firm_staff\")",
+                "create(\"team:firm_staff\")",
+                "update(\"team:firm_staff\")",
+                "delete(\"team:firm_staff/admin\")"
+            ],
+            "databaseId": "6a86ad9300190bcdd0df",
+            "name": "Realty",
+            "enabled": true,
+            "rowSecurity": false,
+            "columns": [
+                {
+                    "key": "name",
+                    "type": "varchar",
+                    "required": false,
+                    "array": false,
+                    "size": 255,
+                    "default": null,
+                    "encrypt": false
+                },
+                {
+                    "key": "city",
+                    "type": "varchar",
+                    "required": false,
+                    "array": false,
+                    "size": 255,
+                    "default": null,
+                    "encrypt": false
+                },
+                {
+                    "key": "type",
+                    "type": "varchar",
+                    "required": false,
+                    "array": false,
+                    "size": 32,
+                    "default": null,
+                    "encrypt": false
+                },
+                {
+                    "key": "updatedAt",
+                    "type": "datetime",
+                    "required": false,
+                    "array": false,
+                    "default": null,
+                    "format": ""
+                },
+                {
+                    "key": "payload",
+                    "type": "mediumtext",
+                    "required": false,
+                    "array": false,
+                    "default": null,
+                    "encrypt": false
+                }
+            ],
+            "indexes": []
+        },
+        {
+            "$id": "realty_interests",
+            "$permissions": [
+                "read(\"team:firm_staff\")",
+                "create(\"team:firm_staff\")",
+                "update(\"team:firm_staff\")",
+                "delete(\"team:firm_staff/admin\")"
+            ],
+            "databaseId": "6a86ad9300190bcdd0df",
+            "name": "Realty interests",
+            "enabled": true,
+            "rowSecurity": false,
+            "columns": [
+                {
+                    "key": "client",
+                    "type": "varchar",
+                    "required": false,
+                    "array": false,
+                    "size": 255,
+                    "default": null,
+                    "encrypt": false
+                },
+                {
+                    "key": "project",
+                    "type": "varchar",
+                    "required": false,
+                    "array": false,
+                    "size": 255,
+                    "default": null,
+                    "encrypt": false
+                },
+                {
+                    "key": "stage",
+                    "type": "varchar",
+                    "required": false,
+                    "array": false,
+                    "size": 32,
+                    "default": null,
+                    "encrypt": false
+                },
+                {
+                    "key": "updatedAt",
+                    "type": "datetime",
+                    "required": false,
+                    "array": false,
+                    "default": null,
+                    "format": ""
+                },
+                {
+                    "key": "payload",
+                    "type": "mediumtext",
+                    "required": false,
+                    "array": false,
+                    "default": null,
+                    "encrypt": false
+                }
+            ],
+            "indexes": []
+        },
+        {
+            "$id": "office",
+            "$permissions": [
+                "read(\"team:firm_staff\")",
+                "create(\"team:firm_staff\")",
+                "update(\"team:firm_staff\")",
+                "delete(\"team:firm_staff/admin\")"
+            ],
+            "databaseId": "6a86ad9300190bcdd0df",
+            "name": "Office",
+            "enabled": true,
+            "rowSecurity": false,
+            "columns": [
+                {
+                    "key": "updatedAt",
+                    "type": "datetime",
+                    "required": false,
+                    "array": false,
+                    "default": null,
+                    "format": ""
+                },
+                {
+                    "key": "payload",
+                    "type": "mediumtext",
+                    "required": false,
+                    "array": false,
+                    "default": null,
+                    "encrypt": false
+                }
+            ],
+            "indexes": []
+        },
+        {
             "$id": "users",
             "$permissions": [
                 "read(\"users\")",

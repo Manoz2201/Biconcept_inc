@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import '../models/office_models.dart';
 import 'app_notifications.dart';
+import 'cloud_hooks.dart';
 import 'json_disk.dart';
 
 class OfficeStore extends ChangeNotifier {
@@ -18,6 +20,7 @@ class OfficeStore extends ChangeNotifier {
   final events = <CalendarEvent>[];
   final installments = <PaymentInstallment>[];
   final payments = <PaymentEntry>[];
+  DateTime? _updatedAt;
   bool _loaded = false;
 
   Future<void> _bind() async {
@@ -28,6 +31,7 @@ class OfficeStore extends ChangeNotifier {
   Future<void> bindTo(Directory dir) async {
     overrideDirectory = dir;
     _loaded = false;
+    _updatedAt = null;
     events.clear();
     installments.clear();
     payments.clear();
@@ -43,6 +47,7 @@ class OfficeStore extends ChangeNotifier {
       await _bind();
       final decoded = await _disk.readJson('office.json');
       if (decoded != null) {
+        _updatedAt = DateTime.tryParse(decoded['updatedAt']?.toString() ?? '');
         events.addAll([
           for (final item in decoded['events'] as List? ?? const [])
             if (item is Map) CalendarEvent.fromJson(Map<String, dynamic>.from(item)),
@@ -61,15 +66,51 @@ class OfficeStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _persist() async {
-    final payload = {
+  Map<String, dynamic> snapshot() {
+    return {
+      'updatedAt': (_updatedAt ?? DateTime.now()).toIso8601String(),
       'events': [for (final item in events) item.toJson()],
       'installments': [for (final item in installments) item.toJson()],
       'payments': [for (final item in payments) item.toJson()],
     };
+  }
+
+  Future<void> _persist({bool syncToCloud = true, DateTime? updatedAt}) async {
+    _updatedAt = updatedAt ?? DateTime.now();
+    final payload = snapshot();
     await _bind();
     await _disk.writeJson('office.json', payload);
     notifyListeners();
+    if (syncToCloud) {
+      unawaited(CloudHooks.afterOfficeSave?.call(payload) ?? Future<void>.value());
+    }
+  }
+
+  Future<void> applyCloudPayload(Map<String, dynamic> payload) async {
+    await _bind();
+    events
+      ..clear()
+      ..addAll([
+        for (final item in payload['events'] as List? ?? const [])
+          if (item is Map) CalendarEvent.fromJson(Map<String, dynamic>.from(item)),
+      ]);
+    installments
+      ..clear()
+      ..addAll([
+        for (final item in payload['installments'] as List? ?? const [])
+          if (item is Map) PaymentInstallment.fromJson(Map<String, dynamic>.from(item)),
+      ]);
+    payments
+      ..clear()
+      ..addAll([
+        for (final item in payload['payments'] as List? ?? const [])
+          if (item is Map) PaymentEntry.fromJson(Map<String, dynamic>.from(item)),
+      ]);
+    _loaded = true;
+    await _persist(
+      syncToCloud: false,
+      updatedAt: DateTime.tryParse(payload['updatedAt']?.toString() ?? '') ?? DateTime.now(),
+    );
   }
 
   Future<void> upsertEvent(CalendarEvent event) async {

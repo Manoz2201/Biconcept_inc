@@ -87,11 +87,17 @@ class CloudSyncResult {
     required this.clients,
     required this.estimates,
     this.catalogItems = 0,
+    this.realtyProjects = 0,
+    this.realtyInterests = 0,
+    this.officeEvents = 0,
   });
 
   final int clients;
   final int estimates;
   final int catalogItems;
+  final int realtyProjects;
+  final int realtyInterests;
+  final int officeEvents;
 }
 
 GitHubRepoRef? parseGitHubRepo(String raw) {

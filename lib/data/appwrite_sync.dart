@@ -6,12 +6,17 @@ import 'package:appwrite/models.dart' as models;
 import 'package:http/http.dart' as http;
 
 import '../core/appwrite/appwrite_client.dart';
+import '../features/realty/data/realty_interest_store.dart';
+import '../features/realty/data/realty_store.dart';
+import '../features/realty/domain/realty_models.dart';
 import '../models/client_record.dart';
 import '../models/company_profile.dart';
 import '../models/estimate_document.dart';
 import 'catalog_repository.dart';
 import 'github_sync.dart';
 import 'local_cache.dart';
+import 'office_store.dart';
+import 'studio_cloud.dart';
 
 const appwriteDatabaseIdDefault = '6a86ad9300190bcdd0df';
 const appwriteProjectIdDefault = '6a86a3d4001d87aa9809';
@@ -268,6 +273,7 @@ class AppwriteSync {
   AppwriteSync({http.Client? httpClient}) : _http = httpClient ?? http.Client();
 
   final http.Client _http;
+  bool _schemaReady = false;
 
   Future<CloudSnapshot> pull(AppwriteCloudSettings settings) async {
     final tables = _tables(settings);
@@ -300,11 +306,14 @@ class AppwriteSync {
       appwriteEstimatesTableId,
       appwriteCompanyTableId,
       appwriteCatalogTableId,
+      appwriteRealtyTableId,
+      appwriteRealtyInterestsTableId,
+      appwriteOfficeTableId,
     };
     final id = tableId.trim().toLowerCase();
     if (!allowed.contains(id)) {
       throw FormatException(
-        'Unknown table "$tableId". Use clients, estimates, company, or catalog.',
+        'Unknown table "$tableId". Use clients, estimates, company, catalog, realty, realty_interests, or office.',
       );
     }
     final rows = await _listAll(_tables(settings), settings.databaseId.trim(), id);
@@ -330,7 +339,7 @@ class AppwriteSync {
     required Future<void> Function(CloudSnapshot snapshot) applyLocally,
     bool setupTables = false,
   }) async {
-    if (setupTables) await ensureSchema(settings);
+    if (setupTables || settings.hasApiKey) await _ensureSchemaOnce(settings);
     final remote = await pull(settings);
     final merged = await dropForgottenRecords(
       mergeCloudSnapshots(
@@ -341,10 +350,14 @@ class AppwriteSync {
     await _pushSnapshot(settings, merged);
     await applyLocally(merged);
     final catalogItems = await _syncCatalogAndCompany(settings, push: true);
+    final studio = await _trySyncStudio(settings, push: true);
     return CloudSyncResult(
       clients: merged.clients.length,
       estimates: merged.estimates.length,
       catalogItems: catalogItems,
+      realtyProjects: studio.realtyProjects,
+      realtyInterests: studio.realtyInterests,
+      officeEvents: studio.officeEvents,
     );
   }
 
@@ -355,7 +368,7 @@ class AppwriteSync {
     required Future<void> Function(CloudSnapshot snapshot) applyLocally,
     bool setupTables = false,
   }) async {
-    if (setupTables) await ensureSchema(settings);
+    if (setupTables || settings.hasApiKey) await _ensureSchemaOnce(settings);
     final remote = await pull(settings);
     final merged = await dropForgottenRecords(
       mergeCloudSnapshots(
@@ -365,10 +378,14 @@ class AppwriteSync {
     );
     await applyLocally(merged);
     final catalogItems = await _syncCatalogAndCompany(settings, push: false);
+    final studio = await _trySyncStudio(settings, push: false);
     return CloudSyncResult(
       clients: merged.clients.length,
       estimates: merged.estimates.length,
       catalogItems: catalogItems,
+      realtyProjects: studio.realtyProjects,
+      realtyInterests: studio.realtyInterests,
+      officeEvents: studio.officeEvents,
     );
   }
 
@@ -431,6 +448,41 @@ class AppwriteSync {
 
   Future<void> deleteEstimate(AppwriteCloudSettings settings, String id) {
     return _delete(settings, tableId: appwriteEstimatesTableId, rowId: appwriteRowId(id));
+  }
+
+  Future<void> upsertRealty(AppwriteCloudSettings settings, RealtyProject project) {
+    return _upsert(
+      settings,
+      tableId: appwriteRealtyTableId,
+      rowId: appwriteRowId(project.id),
+      data: realtyToAppwriteRow(project),
+    );
+  }
+
+  Future<void> upsertRealtyInterest(AppwriteCloudSettings settings, RealtyBuyerInterest interest) {
+    return _upsert(
+      settings,
+      tableId: appwriteRealtyInterestsTableId,
+      rowId: appwriteRowId(interest.id),
+      data: realtyInterestToAppwriteRow(interest),
+    );
+  }
+
+  Future<void> upsertOffice(AppwriteCloudSettings settings, Map<String, dynamic> payload) {
+    return _upsert(
+      settings,
+      tableId: appwriteOfficeTableId,
+      rowId: appwriteOfficeRowId,
+      data: officeToAppwriteRow(payload),
+    );
+  }
+
+  Future<void> deleteRealty(AppwriteCloudSettings settings, String id) {
+    return _delete(settings, tableId: appwriteRealtyTableId, rowId: appwriteRowId(id));
+  }
+
+  Future<void> deleteRealtyInterest(AppwriteCloudSettings settings, String id) {
+    return _delete(settings, tableId: appwriteRealtyInterestsTableId, rowId: appwriteRowId(id));
   }
 
   Future<void> ensureSchema(AppwriteCloudSettings settings) async {
@@ -499,6 +551,39 @@ class AppwriteSync {
         _Column.mediumtext('payload'),
       ],
     );
+    await _ensureTable(
+      settings,
+      tableId: appwriteRealtyTableId,
+      name: 'Realty',
+      columns: [
+        _Column.varchar('name', 255),
+        _Column.varchar('city', 255),
+        _Column.varchar('type', 32),
+        _Column.datetime('updatedAt'),
+        _Column.mediumtext('payload'),
+      ],
+    );
+    await _ensureTable(
+      settings,
+      tableId: appwriteRealtyInterestsTableId,
+      name: 'Realty interests',
+      columns: [
+        _Column.varchar('client', 255),
+        _Column.varchar('project', 255),
+        _Column.varchar('stage', 32),
+        _Column.datetime('updatedAt'),
+        _Column.mediumtext('payload'),
+      ],
+    );
+    await _ensureTable(
+      settings,
+      tableId: appwriteOfficeTableId,
+      name: 'Office',
+      columns: [
+        _Column.datetime('updatedAt'),
+        _Column.mediumtext('payload'),
+      ],
+    );
   }
 
   Client _client(AppwriteCloudSettings settings) {
@@ -542,6 +627,119 @@ class AppwriteSync {
     return mergeCatalogItems(mergedOverlay['areas'], const []).length +
         mergeCatalogItems(mergedOverlay['workTypes'], const []).length +
         mergeCatalogItems(mergedOverlay['scopes'], const []).length;
+  }
+
+  Future<void> _ensureSchemaOnce(AppwriteCloudSettings settings) async {
+    if (_schemaReady || !settings.hasApiKey) return;
+    try {
+      await ensureSchema(settings);
+      _schemaReady = true;
+    } catch (_) {}
+  }
+
+  Future<CloudSyncResult> _trySyncStudio(AppwriteCloudSettings settings, {required bool push}) async {
+    try {
+      return await _syncStudio(settings, push: push);
+    } catch (_) {
+      return const CloudSyncResult(clients: 0, estimates: 0);
+    }
+  }
+
+  Future<CloudSyncResult> _syncStudio(AppwriteCloudSettings settings, {required bool push}) async {
+    final realty = RealtyStore();
+    final interests = RealtyInterestStore();
+    await OfficeStore.instance.load();
+    final localOffice = OfficeStore.instance.snapshot();
+    final localProjects = await realty.list();
+    final localInterests = await interests.list();
+    final remoteProjects = await _pullRealty(settings);
+    final remoteInterests = await _pullRealtyInterests(settings);
+    final remoteOffice = await _pullOffice(settings);
+    final kept = await dropForgottenStudio(
+      projects: mergeRealtyProjects(localProjects, remoteProjects),
+      interests: mergeRealtyInterests(localInterests, remoteInterests),
+      realty: realty,
+      realtyInterests: interests,
+    );
+    final mergedOffice = mergeOfficePayload(localOffice, remoteOffice);
+    if (push) {
+      for (final project in kept.projects) {
+        await upsertRealty(settings, project);
+        await Future<void>.delayed(Duration.zero);
+      }
+      for (final id in await realty.forgottenIds()) {
+        await deleteRealty(settings, id);
+      }
+      for (final interest in kept.interests) {
+        await upsertRealtyInterest(settings, interest);
+        await Future<void>.delayed(Duration.zero);
+      }
+      for (final id in await interests.forgottenIds()) {
+        await deleteRealtyInterest(settings, id);
+      }
+      await upsertOffice(settings, mergedOffice);
+    }
+    await applyStudioSnapshot(
+      projects: kept.projects,
+      interests: kept.interests,
+      office: mergedOffice,
+      realty: realty,
+      realtyInterests: interests,
+    );
+    return CloudSyncResult(
+      clients: 0,
+      estimates: 0,
+      realtyProjects: kept.projects.length,
+      realtyInterests: kept.interests.length,
+      officeEvents: (mergedOffice['events'] as List? ?? const []).length,
+    );
+  }
+
+  Future<List<RealtyProject>> _pullRealty(AppwriteCloudSettings settings) async {
+    try {
+      return [
+        for (final row in await _listAll(_tables(settings), settings.databaseId.trim(), appwriteRealtyTableId))
+          realtyFromAppwriteRow(row.data, rowId: row.$id),
+      ];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  Future<List<RealtyBuyerInterest>> _pullRealtyInterests(AppwriteCloudSettings settings) async {
+    try {
+      return [
+        for (final row in await _listAll(
+          _tables(settings),
+          settings.databaseId.trim(),
+          appwriteRealtyInterestsTableId,
+        ))
+          realtyInterestFromAppwriteRow(row.data, rowId: row.$id),
+      ];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  Future<Map<String, dynamic>> _pullOffice(AppwriteCloudSettings settings) async {
+    try {
+      final row = await _tables(settings).getRow(
+        databaseId: settings.databaseId.trim(),
+        tableId: appwriteOfficeTableId,
+        rowId: appwriteOfficeRowId,
+      );
+      return officeFromAppwriteRow(row.data);
+    } on AppwriteException catch (error) {
+      if (error.code == 404) {
+        return {
+          'updatedAt': DateTime.fromMillisecondsSinceEpoch(0).toIso8601String(),
+          'events': const [],
+          'installments': const [],
+          'payments': const [],
+        };
+      }
+      throw FormatException(_describe(error, 'Could not read Appwrite office calendar'));
+    }
   }
 
   Future<Map<String, dynamic>> _pullCatalog(AppwriteCloudSettings settings) async {

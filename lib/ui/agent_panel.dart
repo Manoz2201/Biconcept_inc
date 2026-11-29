@@ -11,6 +11,8 @@ import '../agent/workers_ai_proxy.dart';
 import '../agent/app_tools.dart';
 import '../agent/catalog_tools.dart';
 import '../agent/document_reader.dart';
+import '../agent/gemini_agent.dart';
+import '../agent/gemini_client.dart';
 import '../data/agent_session_store.dart';
 import '../data/settings_store.dart';
 import '../models/estimate_document.dart';
@@ -309,12 +311,14 @@ class _AgentChatView extends StatelessWidget {
 
   List<String> get _prompts => draft == null
       ? const [
+          'what is in the app right now',
           'add a new client',
           'create an estimate for a client',
-          'remind me to follow up',
+          'list realty projects',
         ]
       : const [
           'who is this client in CRM',
+          'exclude GST from this quote',
           'schedule a follow-up for this client',
         ];
 
@@ -461,8 +465,8 @@ class _AgentChatView extends StatelessWidget {
       children: [
         Text(
           draft == null
-              ? 'Ask about the app, the web, or attach a PDF, Word, or Excel file. Chat stays in this session on this device.'
-              : 'This quotation is open. Attach a file, change lines, or ask about the client.',
+              ? 'Ask Gemini about clients, estimates, realty, calendar, or the rate card. Attach a PDF, Word, or Excel file. Chat stays on this device.'
+              : 'This quotation is open. Ask Gemini to change lines, GST, or the client, or attach a file.',
           style: TextStyle(color: AppColors.muted, fontSize: 12, height: 1.4),
         ),
         const SizedBox(height: 16),
@@ -692,8 +696,33 @@ class _AgentChatView extends StatelessWidget {
     }
     final extra = snapshot.toString();
     final history = session.llmHistory();
+    final extraSystem = AppTools.workersAiToolPrompt();
+
+    final gemini = (await store.loadGemini()).sanitized();
+    String? geminiError;
+    if (gemini.isConfigured) {
+      final client = GeminiClient(apiKey: gemini.apiKey, model: gemini.model);
+      try {
+        return await GeminiAppAgent(
+          client: client,
+          tools: tools,
+          extraSystem: extraSystem,
+        ).chat(text, extraUserContext: extra, history: history);
+      } on GeminiException catch (error) {
+        if (error.message.contains('rejected the API key')) return error.message;
+        geminiError = error.message;
+      } catch (error) {
+        geminiError = '$error';
+      } finally {
+        client.close();
+      }
+    }
 
     final cloudflare = await store.loadCloudflare();
+    if (!cloudflare.isConfigured) {
+      return geminiError ??
+          'Add a Gemini API key in Settings so Manoj can query the app. Cloudflare Workers AI is an optional fallback.';
+    }
     final agent = AgentService(
       accountId: cloudflare.accountId,
       apiToken: cloudflare.apiToken,
@@ -701,7 +730,7 @@ class _AgentChatView extends StatelessWidget {
         accountId: cloudflare.accountId,
         apiToken: cloudflare.apiToken,
       ),
-      extraSystem: AppTools.workersAiToolPrompt(),
+      extraSystem: extraSystem,
       onAppTool: (name, arguments) async {
         try {
           return await tools.execute(name, arguments);
