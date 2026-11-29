@@ -6,6 +6,9 @@ import '../models/estimate_document.dart';
 import '../models/estimate_models.dart';
 import '../theme/app_theme.dart';
 import '../util/format.dart';
+import 'competitor_compare_page.dart';
+import 'estimate_pdf_recover.dart';
+import 'estimate_revision_dialogs.dart';
 import 'estimate_type_picker.dart';
 import 'quotation_editor.dart';
 
@@ -77,7 +80,7 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
 
   List<EstimateDraft> get _items {
     final q = _search.text.trim().toLowerCase();
-    return widget.drafts.where((draft) {
+    return currentEstimateRevisions(widget.drafts).where((draft) {
       final statusOk = widget.statusFilter == null || draft.status == widget.statusFilter;
       final queryOk = q.isEmpty ||
           draft.client.toLowerCase().contains(q) ||
@@ -107,7 +110,11 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _Hero(compact: widget.compact, quarterLabel: 'q$quarter.${now.year}'),
+                      _Hero(
+                        compact: widget.compact,
+                        quarterLabel: 'q$quarter.${now.year}',
+                        onRecoverFromPdf: _recoverFromPdf,
+                      ),
                       const SizedBox(height: 20),
                       _SearchFilters(
                         controller: _search,
@@ -116,7 +123,7 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
                         onStatusFilter: widget.onStatusFilter,
                       ),
                       const SizedBox(height: 20),
-                      _StatsRow(analytics: analytics, drafts: widget.drafts),
+                      _StatsRow(analytics: analytics, drafts: currentEstimateRevisions(widget.drafts)),
                       const SizedBox(height: 24),
                     ],
                   ),
@@ -126,8 +133,9 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: _EmptyState(
-                    noneAtAll: widget.drafts.isEmpty,
+                    noneAtAll: currentEstimateRevisions(widget.drafts).isEmpty,
                     onCreate: widget.onCreate,
+                    onRecoverFromPdf: _recoverFromPdf,
                   ),
                 )
               else
@@ -166,6 +174,14 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
     );
   }
 
+  Future<void> _recoverFromPdf() {
+    return recoverEstimatesFromPdf(
+      context,
+      catalog: widget.catalog,
+      onDone: widget.onChanged,
+    );
+  }
+
   Future<void> _open(EstimateDraft draft) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -177,6 +193,22 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
 
   Future<void> _onMenu(EstimateDraft draft, String value) async {
     switch (value) {
+      case 'revise':
+        final next = await createEstimateRevision(context, draft, existing: widget.drafts);
+        if (next == null || !mounted) return;
+        await widget.onChanged();
+        if (!mounted) return;
+        await _open(next);
+      case 'compare':
+        await compareWithCompetitorQuote(context, draft: draft, catalog: widget.catalog);
+      case 'history':
+        await showEstimateRevisionHistory(
+          context,
+          draft: draft,
+          catalog: widget.catalog,
+          drafts: widget.drafts,
+          onChanged: widget.onChanged,
+        );
       case 'type':
         final next = await showEstimateTypePicker(context, current: draft.estimateType);
         if (next == null || !mounted) return;
@@ -198,8 +230,15 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
           ),
         );
         if (confirmed != true || !mounted) return;
-        await DraftStore().delete(draft.id);
-        await widget.onChanged();
+        try {
+          await deleteEstimateRevision(draft, existing: widget.drafts);
+          await widget.onChanged();
+        } catch (error) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not delete estimate: $error')),
+          );
+        }
       default:
         if (value.startsWith('status:')) {
           draft.setStatus(EstimateStatus.fromName(value.substring(7)));
@@ -211,10 +250,11 @@ class _EstimatesBodyState extends State<_EstimatesBody> {
 }
 
 class _Hero extends StatelessWidget {
-  const _Hero({required this.compact, required this.quarterLabel});
+  const _Hero({required this.compact, required this.quarterLabel, required this.onRecoverFromPdf});
 
   final bool compact;
   final String quarterLabel;
+  final VoidCallback onRecoverFromPdf;
 
   @override
   Widget build(BuildContext context) {
@@ -256,6 +296,15 @@ class _Hero extends StatelessWidget {
         Text(
           'review, manage, and dispatch architectural proposals. tracked across their lifecycle from conception to execution.',
           style: TextStyle(color: AppColors.muted, fontSize: compact ? 14 : 16, height: 1.4),
+        ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: onRecoverFromPdf,
+            icon: const Icon(Icons.picture_as_pdf_outlined),
+            label: const Text('Recover from PDF'),
+          ),
         ),
       ],
     );
@@ -741,6 +790,9 @@ class _EstimateCardState extends State<_EstimateCard> {
                                 icon: Icon(Icons.more_vert, size: 18, color: AppColors.muted),
                                 onSelected: widget.onMenu,
                                 itemBuilder: (context) => [
+                                  const PopupMenuItem(value: 'revise', child: Text('Revise quote')),
+                                  const PopupMenuItem(value: 'history', child: Text('Revision history')),
+                                  const PopupMenuItem(value: 'compare', child: Text('Compare competitor quote')),
                                   const PopupMenuItem(value: 'type', child: Text('Change type')),
                                   const PopupMenuDivider(),
                                   for (final status in EstimateStatus.values)
@@ -771,7 +823,9 @@ class _EstimateCardState extends State<_EstimateCard> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    drafted ? 'EST. TOTAL' : 'GRAND TOTAL',
+                                    drafted
+                                        ? 'EST. TOTAL'
+                                        : (draft.includeGst ? 'GRAND TOTAL' : 'TOTAL EXCL. GST'),
                                     style: TextStyle(
                                       color: AppColors.muted,
                                       fontSize: 11,
@@ -857,10 +911,11 @@ class _StatusBadge extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.noneAtAll, required this.onCreate});
+  const _EmptyState({required this.noneAtAll, required this.onCreate, required this.onRecoverFromPdf});
 
   final bool noneAtAll;
   final VoidCallback onCreate;
+  final VoidCallback onRecoverFromPdf;
 
   @override
   Widget build(BuildContext context) {
@@ -893,15 +948,15 @@ class _EmptyState extends StatelessWidget {
             icon: const Icon(Icons.add),
             label: const Text('create estimate'),
           ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: onRecoverFromPdf,
+            icon: const Icon(Icons.picture_as_pdf_outlined),
+            label: const Text('Recover from PDF'),
+          ),
         ],
       ),
     );
   }
 }
 
-String estimateDisplayCode(EstimateDraft draft) {
-  final yy = (draft.date.year % 100).toString().padLeft(2, '0');
-  final digits = draft.id.replaceAll(RegExp(r'[^0-9]'), '');
-  final tail = digits.length >= 3 ? digits.substring(digits.length - 3) : digits.padLeft(3, '0');
-  return 'EST-$yy-$tail';
-}

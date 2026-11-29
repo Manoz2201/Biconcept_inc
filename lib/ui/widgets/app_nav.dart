@@ -33,6 +33,8 @@ class AppNavIcons {
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></svg>';
   static const bills =
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>';
+  static const realty =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 }
 
 class AppNavDestination {
@@ -55,10 +57,17 @@ const appNavDestinations = <AppNavDestination>[
   AppNavDestination(svg: AppNavIcons.dashboard, label: 'Home', sidebarLabel: 'dashboard'),
   AppNavDestination(svg: AppNavIcons.estimates, label: 'Estimates', sidebarLabel: 'estimates'),
   AppNavDestination(svg: AppNavIcons.clients, label: 'Clients', sidebarLabel: 'clients'),
+  AppNavDestination(svg: AppNavIcons.realty, label: 'Realty', sidebarLabel: 'real estate'),
   AppNavDestination(svg: AppNavIcons.calendar, label: 'Calendar', sidebarLabel: 'calendar'),
   AppNavDestination(svg: AppNavIcons.rates, label: 'Rates', sidebarLabel: 'rate card'),
-  AppNavDestination(svg: AppNavIcons.settings, label: 'Settings', sidebarLabel: 'settings', spinWhenSelected: true),
 ];
+
+const settingsNavDestination = AppNavDestination(
+  svg: AppNavIcons.settings,
+  label: 'Settings',
+  sidebarLabel: 'settings',
+  spinWhenSelected: true,
+);
 
 const clientNavDestinations = <AppNavDestination>[
   AppNavDestination(svg: AppNavIcons.dashboard, label: 'Home', sidebarLabel: 'dashboard'),
@@ -76,6 +85,33 @@ const vendorNavDestinations = <AppNavDestination>[
   AppNavDestination(svg: AppNavIcons.bills, label: 'Bills', sidebarLabel: 'bills'),
   AppNavDestination(svg: AppNavIcons.profile, label: 'Profile', sidebarLabel: 'profile'),
 ];
+
+class SettingsNavButton extends StatelessWidget {
+  const SettingsNavButton({
+    super.key,
+    required this.onPressed,
+    this.selected = false,
+    this.size = 22,
+  });
+
+  final VoidCallback onPressed;
+  final bool selected;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return IconButton(
+      tooltip: settingsNavDestination.label,
+      onPressed: onPressed,
+      icon: NavSvgIcon(
+        svg: settingsNavDestination.svg,
+        color: selected ? palette.primaryAccent : palette.textSecondary,
+        size: size,
+      ),
+    );
+  }
+}
 
 class NavSvgIcon extends StatelessWidget {
   const NavSvgIcon({
@@ -105,7 +141,7 @@ class AppBottomNav extends StatelessWidget {
     super.key,
     required this.selectedIndex,
     required this.onSelect,
-    this.destinations = appNavDestinations,
+    this.destinations = const [],
   });
 
   final int selectedIndex;
@@ -115,7 +151,7 @@ class AppBottomNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = destinations.isEmpty ? appNavDestinations : destinations;
-    final index = selectedIndex.clamp(0, items.length - 1);
+    final index = selectedIndex >= 0 && selectedIndex < items.length ? selectedIndex : -1;
     final bottom = MediaQuery.paddingOf(context).bottom;
     final palette = AppPalette.of(context);
     return Padding(
@@ -134,27 +170,28 @@ class AppBottomNav extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: Stack(
                 children: [
-                  AnimatedAlign(
-                    duration: navActiveDuration,
-                    curve: navActiveCurve,
-                    alignment: Alignment(
-                      items.length == 1 ? 0 : -1 + (2 * index / (items.length - 1)),
-                      0,
-                    ),
-                    child: FractionallySizedBox(
-                      widthFactor: 1 / items.length,
-                      child: Center(
-                        child: Container(
-                          width: 48,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: palette.primaryAccent,
-                            borderRadius: BorderRadius.circular(16),
+                  if (index >= 0)
+                    AnimatedAlign(
+                      duration: navActiveDuration,
+                      curve: navActiveCurve,
+                      alignment: Alignment(
+                        items.length == 1 ? 0 : -1 + (2 * index / (items.length - 1)),
+                        0,
+                      ),
+                      child: FractionallySizedBox(
+                        widthFactor: 1 / items.length,
+                        child: Center(
+                          child: Container(
+                            width: 48,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: palette.primaryAccent,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
                   Row(
                     children: [
                       for (var i = 0; i < items.length; i++)

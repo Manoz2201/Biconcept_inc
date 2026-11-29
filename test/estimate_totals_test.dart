@@ -47,6 +47,18 @@ void main() {
     expect(draft.totals.gst18, 2700);
     expect(draft.totals.gst28, 910);
     expect(draft.totals.grandTotal, 21860);
+
+    draft.setIncludeGst(false);
+    expect(draft.totals.gst18, 2700);
+    expect(draft.totals.gst28, 910);
+    expect(draft.totals.grandTotal, 18250);
+    expect(draft.quotedTerms.first, contains('excludes GST'));
+    expect(draft.quotedTerms.first, contains('18%'));
+    expect(draft.quotedTerms.first, contains('28%'));
+
+    final restored = EstimateDraft.fromJson(draft.toJson());
+    expect(restored.includeGst, isFalse);
+    expect(restored.totals.grandTotal, 18250);
   });
 
   test('status aliases map final and complete correctly', () {

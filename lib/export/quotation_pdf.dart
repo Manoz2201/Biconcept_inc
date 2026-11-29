@@ -13,6 +13,7 @@ import '../models/company_profile.dart';
 import '../models/estimate_document.dart';
 import '../util/format.dart';
 import '../util/save_export.dart';
+import 'estimate_pdf_recovery.dart';
 import 'quotation_layout.dart';
 
 class QuotationPdf {
@@ -26,8 +27,11 @@ class QuotationPdf {
   static const _letterheadHeight = 88.0;
   static const _sidebarWidth = 176.0;
 
-  static String fileName(EstimateDraft draft) =>
-      '${estimateExportStem(draft.client, draft.id, quotationDate(draft.date))}.pdf';
+  static String fileName(EstimateDraft draft) {
+    final stem = estimateExportStem(draft.client, draft.familyId, quotationDate(draft.date));
+    if (draft.revision <= 1) return '$stem.pdf';
+    return '${stem}_${draft.revisionLabel}.pdf';
+  }
 
   Future<File> export(EstimateDraft draft) async {
     final bytes = await buildBytes(draft);
@@ -95,7 +99,7 @@ class QuotationPdf {
         ],
       ),
     );
-    return doc.save();
+    return attachEstimateRecoveryPayload(await doc.save(), draft);
   }
 
   Future<String> _companyAddress(EstimateDraft draft) async {
@@ -115,6 +119,17 @@ class QuotationPdf {
   }
 
   Future<pw.ImageProvider?> _logo() async {
+    try {
+      final prefs = await LocalCache.instance.loadPrefs();
+      final fileId = prefs.estimateLogoFileId.trim();
+      if (fileId.isNotEmpty) {
+        final url = StorageRepositoryImpl().getFileViewUrl(Env.portfolioImagesBucket, fileId);
+        final response = await http.get(Uri.parse(url));
+        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+          return pw.MemoryImage(response.bodyBytes);
+        }
+      }
+    } catch (_) {}
     try {
       final data = await rootBundle.load(estimateCompanyLogoAsset);
       return pw.MemoryImage(data.buffer.asUint8List());
@@ -168,6 +183,10 @@ class QuotationPdf {
                     ],
                     pw.SizedBox(height: 4),
                     _headingDetail('DATE', quotationDate(draft.date)),
+                    if (draft.revision > 1) ...[
+                      pw.SizedBox(height: 4),
+                      _headingDetail('REVISION', draft.revisionLabel),
+                    ],
                   ],
                 ),
               ],
@@ -254,14 +273,24 @@ class QuotationPdf {
             margin: const pw.EdgeInsets.symmetric(vertical: 5),
           ),
           _totalLine('GRAND TOTAL', totals.subtotal, emphasize: true),
-          pw.SizedBox(height: 3),
-          _totalLine('GST ${draft.gstPercent.toStringAsFixed(0)}%', totals.gst18),
-          if (totals.hvacTaxable > 0) ...[
+          if (draft.includeGst) ...[
             pw.SizedBox(height: 3),
-            _totalLine('GST ${draft.hvacGstPercent.toStringAsFixed(0)}% ON HVAC', totals.gst28),
+            _totalLine('GST ${draft.gstPercent.toStringAsFixed(0)}%', totals.gst18),
+            if (totals.hvacTaxable > 0) ...[
+              pw.SizedBox(height: 3),
+              _totalLine('GST ${draft.hvacGstPercent.toStringAsFixed(0)}% ON HVAC', totals.gst28),
+            ],
+            pw.SizedBox(height: 3),
+            _totalLine('TOTAL PROJECT COST WITH GST', totals.grandTotal, emphasize: true, accent: true),
+          ] else ...[
+            pw.SizedBox(height: 3),
+            _totalLine('TOTAL PROJECT COST (EXCL. GST)', totals.grandTotal, emphasize: true, accent: true),
+            pw.SizedBox(height: 4),
+            pw.Text(
+              pdfSafe(draft.gstTransparencyNote),
+              style: const pw.TextStyle(color: _muted, fontSize: 6.5, lineSpacing: 1.2),
+            ),
           ],
-          pw.SizedBox(height: 3),
-          _totalLine('TOTAL PROJECT COST WITH GST', totals.grandTotal, emphasize: true, accent: true),
           pw.SizedBox(height: 3),
           _totalLine(
             'TOTAL (1 TO ${sections.isEmpty ? 0 : sections.last.serialNo})',
@@ -294,7 +323,7 @@ class QuotationPdf {
   }
 
   List<pw.Widget> _termsBelowTable(EstimateDraft draft) {
-    final terms = draft.effectiveTerms;
+    final terms = draft.quotedTerms;
     if (terms.isEmpty) return const [];
     return [
       pw.SizedBox(height: 50),
@@ -322,12 +351,13 @@ class QuotationPdf {
   }
 
   Future<Map<String, pw.MemoryImage>> _lineImages(EstimateDraft draft) async {
-    final storage = StorageRepositoryImpl();
     final images = <String, pw.MemoryImage>{};
+    StorageRepositoryImpl? storage;
     for (final line in draft.lines) {
       final fileId = line.imageFileId?.trim();
       if (fileId == null || fileId.isEmpty) continue;
       try {
+        storage ??= StorageRepositoryImpl();
         final url = storage.getFileViewUrl(Env.portfolioImagesBucket, fileId);
         final response = await http.get(Uri.parse(url));
         if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {

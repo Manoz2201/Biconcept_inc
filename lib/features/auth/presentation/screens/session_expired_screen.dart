@@ -11,10 +11,10 @@ class SessionExpiredScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return AuthShell(
       title: 'Session expired',
-      subtitle: 'Sign in again to keep working on estimates and clients.',
+      subtitle: 'Enter your PIN to keep working on estimates and clients.',
       child: FilledButton(
-        onPressed: () => context.go('/login'),
-        child: const Text('Sign in'),
+        onPressed: () => context.go('/pin'),
+        child: const Text('Enter PIN'),
       ),
     );
   }

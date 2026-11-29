@@ -109,6 +109,26 @@ GitHubRepoRef? parseGitHubRepo(String raw) {
   return GitHubRepoRef(owner: owner, name: name);
 }
 
+Future<CloudSnapshot> dropForgottenRecords(
+  CloudSnapshot snapshot, {
+  ClientStore? clients,
+  DraftStore? drafts,
+}) async {
+  final forgottenClients = await (clients ?? ClientStore()).forgottenIndex();
+  final forgottenEstimates = await (drafts ?? DraftStore()).forgottenIds();
+  return CloudSnapshot(
+    updatedAt: snapshot.updatedAt,
+    clients: [
+      for (final client in snapshot.clients)
+        if (!forgottenClients.matches(client)) client,
+    ],
+    estimates: [
+      for (final draft in snapshot.estimates)
+        if (!forgottenEstimates.contains(draft.id)) draft,
+    ],
+  );
+}
+
 CloudSnapshot mergeCloudSnapshots(CloudSnapshot local, CloudSnapshot remote) {
   return CloudSnapshot(
     updatedAt: DateTime.now(),
@@ -289,10 +309,14 @@ class _GitHubFile {
 Future<void> writeCloudSnapshotLocally(CloudSnapshot snapshot) async {
   final clients = ClientStore();
   final drafts = DraftStore();
+  final forgottenClients = await clients.forgottenIndex();
+  final forgottenEstimates = await drafts.forgottenIds();
   for (final client in snapshot.clients) {
+    if (forgottenClients.matches(client)) continue;
     await clients.save(client, touch: false, syncToCloud: false);
   }
   for (final draft in snapshot.estimates) {
+    if (forgottenEstimates.contains(draft.id)) continue;
     await drafts.save(draft, syncToCloud: false);
   }
 }

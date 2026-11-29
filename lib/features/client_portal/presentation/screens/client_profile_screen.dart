@@ -122,7 +122,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
             onPressed: () async {
               await ref.read(sessionControllerProvider.notifier).logout();
             },
-            child: const Text('Sign out'),
+              child: const Text('Lock'),
           ),
         ],
       ),

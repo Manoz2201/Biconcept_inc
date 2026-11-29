@@ -9,6 +9,7 @@ import 'app.dart';
 import 'features/chat/data/local/open_chat_database.dart';
 import 'features/chat/presentation/providers/chat_provider.dart';
 import 'data/appwrite_live.dart';
+import 'data/caller_id_service.dart';
 import 'data/schedule.dart';
 
 void main() async {
@@ -32,6 +33,7 @@ void main() async {
     ],
   );
   installAppwriteLiveSync();
+  CallerIdService.instance.install();
   unawaited(ScheduleService.instance.start());
   final chatDb = await openChatDatabase();
   runApp(

@@ -206,7 +206,7 @@ class AgentService {
       return await _postRun(kWorkersAiPrimaryModel, messages);
     } on AgentException catch (primary) {
       if (primary.message.contains('rejected the API token')) {
-        throw primary;
+        rethrow;
       }
       try {
         return await _postRun(kWorkersAiFallbackModel, messages);

@@ -177,7 +177,9 @@ class ClientsPageState extends State<ClientsPage> {
   List<EstimateDraft> _linkedEstimates(ClientRecord client) {
     final name = client.name.trim().toLowerCase();
     if (name.isEmpty) return const [];
-    return widget.drafts.where((draft) => draft.client.trim().toLowerCase() == name).toList();
+    return widget.drafts
+        .where((draft) => !draft.superseded && draft.client.trim().toLowerCase() == name)
+        .toList();
   }
 
   Future<void> addClient() async {
@@ -228,6 +230,22 @@ class ClientsPageState extends State<ClientsPage> {
   Future<void> _deleteClient(ClientRecord client) async {
     await _store.delete(client.id);
     await _reload();
+  }
+
+  Future<void> _confirmDeleteClient(ClientRecord client) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete client'),
+        content: Text('Delete ${client.name.isEmpty ? 'this client' : client.name}? Follow-ups will be removed.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _deleteClient(client);
   }
 
   Future<void> _callLead(ClientRecord client) async {
@@ -432,11 +450,12 @@ class ClientsPageState extends State<ClientsPage> {
                       final client = items[index];
                       return _ClientCard(
                         client: client,
-                        onOpen: () => _openViewer(client),
-                        onCall: () => _callLead(client),
-                        onFollowUp: () => _followUp(client),
-                        onEstimate: () => _createEstimate(client),
-                        onEdit: () => _openEditor(client),
+          onOpen: () => _openViewer(client),
+          onCall: () => _callLead(client),
+          onFollowUp: () => _followUp(client),
+          onEstimate: () => _createEstimate(client),
+          onEdit: () => _openEditor(client),
+          onDelete: () => _confirmDeleteClient(client),
                       );
                     },
                     childCount: items.length,
@@ -586,6 +605,7 @@ class _ClientCard extends StatefulWidget {
     required this.onFollowUp,
     required this.onEstimate,
     required this.onEdit,
+    required this.onDelete,
   });
 
   final ClientRecord client;
@@ -594,6 +614,7 @@ class _ClientCard extends StatefulWidget {
   final VoidCallback onFollowUp;
   final VoidCallback onEstimate;
   final VoidCallback onEdit;
+  final VoidCallback onDelete;
 
   @override
   State<_ClientCard> createState() => _ClientCardState();
@@ -696,6 +717,17 @@ class _ClientCardState extends State<_ClientCard> {
                         ),
                         const SizedBox(width: 8),
                         _CrmStageBadge(stage: client.stage),
+                        PopupMenuButton<String>(
+                          tooltip: 'More',
+                          padding: EdgeInsets.zero,
+                          icon: Icon(Icons.more_vert, size: 18, color: AppColors.muted),
+                          onSelected: (value) {
+                            if (value == 'delete') widget.onDelete();
+                          },
+                          itemBuilder: (context) => const [
+                            PopupMenuItem(value: 'delete', child: Text('Delete client')),
+                          ],
+                        ),
                       ],
                     ),
                   ),

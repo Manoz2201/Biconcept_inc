@@ -6,7 +6,11 @@ class CatchUpSync {
   final ChatRepository _repository;
 
   Future<void> run() async {
-    await _repository.catchUp();
-    await _repository.drainOutbox();
+    try {
+      await _repository.catchUp();
+    } catch (_) {}
+    try {
+      await _repository.drainOutbox();
+    } catch (_) {}
   }
 }

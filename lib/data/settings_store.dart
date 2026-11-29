@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../agent/gemini_client.dart';
+import '../core/storage/secure_storage.dart';
 import 'appwrite_backend.dart';
 import 'appwrite_sync.dart';
 import 'github_sync.dart';
@@ -21,6 +23,20 @@ class LlmSettings {
   final String apiKey;
 
   bool get isConfigured => apiKey.trim().isNotEmpty && baseUrl.trim().isNotEmpty;
+}
+
+class GeminiSettings {
+  const GeminiSettings({this.apiKey = '', this.model = SettingsStore.defaultGeminiModel});
+
+  final String apiKey;
+  final String model;
+
+  bool get isConfigured => apiKey.trim().isNotEmpty;
+
+  GeminiSettings sanitized() => GeminiSettings(
+        apiKey: apiKey.trim().replaceAll(RegExp(r'\s'), ''),
+        model: canonicalizeGeminiModel(model),
+      );
 }
 
 class CloudflareAiSettings {
@@ -54,11 +70,13 @@ String sanitizeCloudflareApiToken(String raw) {
 
 class SettingsStore {
   SettingsStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+      : _storage = SafeSecureStorage(storage: storage);
 
   static const _baseUrlKey = 'llm_base_url';
   static const _modelKey = 'llm_model';
   static const _apiKeyKey = 'llm_api_key';
+  static const _geminiKeyKey = 'gemini_api_key';
+  static const _geminiModelKey = 'gemini_model';
   static const _cfAccountKey = 'cf_account_id';
   static const _cfTokenKey = 'cf_api_token';
   static const _githubRepoKey = 'github_repo';
@@ -70,13 +88,14 @@ class SettingsStore {
 
   static const defaultBaseUrl = 'https://api.deepseek.com/v1';
   static const defaultModel = 'deepseek-chat';
+  static const defaultGeminiModel = kGeminiDefaultModel;
 
-  final FlutterSecureStorage _storage;
+  final SafeSecureStorage _storage;
 
   Future<LlmSettings> load() async {
-    final baseUrl = await _storage.read(key: _baseUrlKey);
-    final model = await _storage.read(key: _modelKey);
-    final apiKey = await _storage.read(key: _apiKeyKey);
+    final baseUrl = await _storage.read(_baseUrlKey);
+    final model = await _storage.read(_modelKey);
+    final apiKey = await _storage.read(_apiKeyKey);
     return LlmSettings(
       baseUrl: (baseUrl == null || baseUrl.trim().isEmpty) ? defaultBaseUrl : baseUrl.trim(),
       model: (model == null || model.trim().isEmpty) ? defaultModel : model.trim(),
@@ -85,9 +104,45 @@ class SettingsStore {
   }
 
   Future<void> save(LlmSettings settings) async {
-    await _storage.write(key: _baseUrlKey, value: settings.baseUrl.trim());
-    await _storage.write(key: _modelKey, value: settings.model.trim());
-    await _storage.write(key: _apiKeyKey, value: settings.apiKey.trim());
+    await _storage.write(_baseUrlKey, settings.baseUrl.trim());
+    await _storage.write(_modelKey, settings.model.trim());
+    await _storage.write(_apiKeyKey, settings.apiKey.trim());
+  }
+
+  Future<GeminiSettings> loadGemini() async {
+    final prefs = await LocalCache.instance.loadPrefs();
+    if (prefs.geminiApiKey.trim().isNotEmpty) {
+      final fromCloud = GeminiSettings(
+        apiKey: prefs.geminiApiKey.trim(),
+        model: prefs.geminiModel.trim(),
+      ).sanitized();
+      if (prefs.geminiModel.trim() != fromCloud.model) {
+        await saveGemini(fromCloud);
+      }
+      return fromCloud;
+    }
+    final apiKey = (await _storage.read(_geminiKeyKey))?.trim() ?? '';
+    final model = (await _storage.read(_geminiModelKey))?.trim() ?? '';
+    final local = GeminiSettings(
+      apiKey: apiKey,
+      model: model.isEmpty ? defaultGeminiModel : model,
+    );
+    if (local.apiKey.trim().isNotEmpty) {
+      await saveGemini(local);
+    }
+    return local.sanitized();
+  }
+
+  Future<void> saveGemini(GeminiSettings settings, {bool syncToCloud = true}) async {
+    final clean = settings.sanitized();
+    if (syncToCloud) {
+      await LocalCache.instance.updatePrefs((prefs) {
+        prefs.geminiApiKey = clean.apiKey;
+        prefs.geminiModel = clean.model;
+      });
+    }
+    await _storage.write(_geminiKeyKey, clean.apiKey);
+    await _storage.write(_geminiModelKey, clean.model);
   }
 
   Future<CloudflareAiSettings> loadCloudflare() async {
@@ -98,8 +153,8 @@ class SettingsStore {
         apiToken: prefs.cfApiToken.trim(),
       ).sanitized();
     }
-    final accountId = (await _storage.read(key: _cfAccountKey))?.trim() ?? '';
-    final token = (await _storage.read(key: _cfTokenKey))?.trim() ?? '';
+    final accountId = (await _storage.read(_cfAccountKey))?.trim() ?? '';
+    final token = (await _storage.read(_cfTokenKey))?.trim() ?? '';
     if (accountId.isNotEmpty || token.isNotEmpty) {
       final migrated = CloudflareAiSettings(accountId: accountId, apiToken: token);
       await saveCloudflare(migrated);
@@ -110,13 +165,14 @@ class SettingsStore {
 
   Future<void> saveCloudflare(CloudflareAiSettings settings, {bool syncToCloud = true}) async {
     final clean = settings.sanitized();
-    await _storage.write(key: _cfAccountKey, value: clean.accountId);
-    await _storage.write(key: _cfTokenKey, value: clean.apiToken);
-    if (!syncToCloud) return;
-    await LocalCache.instance.updatePrefs((prefs) {
-      prefs.cfAccountId = clean.accountId;
-      prefs.cfApiToken = clean.apiToken;
-    });
+    if (syncToCloud) {
+      await LocalCache.instance.updatePrefs((prefs) {
+        prefs.cfAccountId = clean.accountId;
+        prefs.cfApiToken = clean.apiToken;
+      });
+    }
+    await _storage.write(_cfAccountKey, clean.accountId);
+    await _storage.write(_cfTokenKey, clean.apiToken);
   }
 
   Future<GitHubCloudSettings> loadGitHub() async {
@@ -127,10 +183,10 @@ class SettingsStore {
         token: prefs.githubToken.trim(),
       );
     }
-    final repo = await _storage.read(key: _githubRepoKey);
-    final branch = await _storage.read(key: _githubBranchKey);
-    final token = await _storage.read(key: _githubTokenKey);
-    final synced = await _storage.read(key: _githubSyncedAtKey);
+    final repo = await _storage.read(_githubRepoKey);
+    final branch = await _storage.read(_githubBranchKey);
+    final token = await _storage.read(_githubTokenKey);
+    final synced = await _storage.read(_githubSyncedAtKey);
     final local = GitHubCloudSettings(
       repo: repo ?? '',
       branch: (branch == null || branch.trim().isEmpty) ? 'main' : branch.trim(),
@@ -144,49 +200,38 @@ class SettingsStore {
   }
 
   Future<void> saveGitHub(GitHubCloudSettings settings, {bool syncToCloud = true}) async {
-    await _storage.write(key: _githubRepoKey, value: settings.repo.trim());
-    await _storage.write(key: _githubBranchKey, value: settings.branch.trim().isEmpty ? 'main' : settings.branch.trim());
-    await _storage.write(key: _githubTokenKey, value: settings.token.trim());
-    if (settings.lastSyncedAt == null) {
-      await _storage.delete(key: _githubSyncedAtKey);
-    } else {
-      await _storage.write(key: _githubSyncedAtKey, value: settings.lastSyncedAt!.toIso8601String());
+    if (syncToCloud) {
+      await LocalCache.instance.updatePrefs((prefs) {
+        prefs.githubRepo = settings.repo.trim();
+        prefs.githubToken = settings.token.trim();
+      });
     }
-    if (!syncToCloud) return;
-    await LocalCache.instance.updatePrefs((prefs) {
-      prefs.githubRepo = settings.repo.trim();
-      prefs.githubToken = settings.token.trim();
-    });
+    await _storage.write(_githubRepoKey, settings.repo.trim());
+    await _storage.write(_githubBranchKey, settings.branch.trim().isEmpty ? 'main' : settings.branch.trim());
+    await _storage.write(_githubTokenKey, settings.token.trim());
+    if (settings.lastSyncedAt == null) {
+      await _storage.delete(_githubSyncedAtKey);
+    } else {
+      await _storage.write(_githubSyncedAtKey, settings.lastSyncedAt!.toIso8601String());
+    }
   }
 
   Future<void> applyCentralCredentials(AppPrefsCache prefs) async {
-    if (prefs.cfAccountId.trim().isNotEmpty || prefs.cfApiToken.trim().isNotEmpty) {
-      await saveCloudflare(
-        CloudflareAiSettings(accountId: prefs.cfAccountId, apiToken: prefs.cfApiToken),
-        syncToCloud: false,
-      );
-    }
-    if (prefs.githubToken.trim().isNotEmpty || prefs.githubRepo.trim().isNotEmpty) {
-      await saveGitHub(
-        GitHubCloudSettings(
-          repo: prefs.githubRepo.trim(),
-          token: prefs.githubToken.trim(),
-        ),
-        syncToCloud: false,
-      );
-    }
+    // Cloud keys already live in LocalCache. Mirroring them into
+    // FlutterSecureStorage on Windows races a locked/corrupt DPAPI file and is
+    // not required for Gemini, Cloudflare, or GitHub loads.
   }
 
   Future<AppwriteCloudSettings> loadAppwrite() async {
-    final synced = await _storage.read(key: _appwriteSyncedAtKey);
+    final synced = await _storage.read(_appwriteSyncedAtKey);
     var apiKey = AppwriteBackend.compiledApiKey.trim();
     if (apiKey.isEmpty) {
-      apiKey = (await _storage.read(key: _appwriteKeyKey))?.trim() ?? '';
+      apiKey = (await _storage.read(_appwriteKeyKey))?.trim() ?? '';
     }
     if (apiKey.isEmpty) {
       apiKey = await _cliApiKeyFor(AppwriteBackend.endpoint);
       if (apiKey.isNotEmpty) {
-        await _storage.write(key: _appwriteKeyKey, value: apiKey);
+        await _storage.write(_appwriteKeyKey, apiKey);
       }
     }
     return AppwriteBackend.settings(
@@ -197,12 +242,12 @@ class SettingsStore {
 
   Future<void> saveAppwrite(AppwriteCloudSettings settings) async {
     if (settings.apiKey.trim().isNotEmpty) {
-      await _storage.write(key: _appwriteKeyKey, value: settings.apiKey.trim());
+      await _storage.write(_appwriteKeyKey, settings.apiKey.trim());
     }
     if (settings.lastSyncedAt == null) {
-      await _storage.delete(key: _appwriteSyncedAtKey);
+      await _storage.delete(_appwriteSyncedAtKey);
     } else {
-      await _storage.write(key: _appwriteSyncedAtKey, value: settings.lastSyncedAt!.toIso8601String());
+      await _storage.write(_appwriteSyncedAtKey, settings.lastSyncedAt!.toIso8601String());
     }
   }
 

@@ -238,7 +238,15 @@ class _PdfExtractor {
       if (dict.contains('/DCTDecode') ||
           dict.contains('/JPXDecode') ||
           dict.contains('/CCITTFaxDecode') ||
-          dict.contains('/JBIG2Decode')) {
+          dict.contains('/JBIG2Decode') ||
+          dict.contains('/FontFile') ||
+          dict.contains('/Subtype/Type1C') ||
+          dict.contains('/Subtype /Type1C') ||
+          dict.contains('/CIDFontType0C') ||
+          dict.contains('/Subtype/Image') ||
+          dict.contains('/Subtype /Image') ||
+          dict.contains('/Type/XRef') ||
+          dict.contains('/Type /XRef')) {
         cursor = end + 9;
         continue;
       }

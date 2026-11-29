@@ -777,7 +777,9 @@ Ask which client and which work scope before create_estimate. Open or create an 
       'hvacTaxable': totals.hvacTaxable,
       'gst18': totals.gst18,
       'gst28': totals.gst28,
+      'includeGst': draft!.includeGst,
       'grandTotal': totals.grandTotal,
+      'gstNote': draft!.includeGst ? null : draft!.gstTransparencyNote,
       'formula': 'amount = quantity * unitRate',
     });
   }

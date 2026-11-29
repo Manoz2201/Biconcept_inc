@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../util/format.dart';
 import 'estimate_models.dart';
 import 'terms_and_conditions.dart';
 
@@ -149,6 +150,31 @@ class EstimateLine {
         'agentReason': agentReason,
       };
 
+  EstimateLine clone() {
+    return EstimateLine(
+      id: id,
+      workTypeId: workTypeId,
+      workType: workType,
+      serialNo: serialNo,
+      area: area,
+      areaCode: areaCode,
+      scopeId: scopeId,
+      workScopeCode: workScopeCode,
+      name: name,
+      description: description,
+      unit: unit,
+      quantity: quantity,
+      suggestedQuantity: suggestedQuantity,
+      quantityConfirmed: quantityConfirmed,
+      unitRate: unitRate,
+      discountPercent: discountPercent,
+      imageFileId: imageFileId,
+      source: source,
+      custom: custom,
+      agentReason: agentReason,
+    );
+  }
+
   factory EstimateLine.fromJson(Map<String, dynamic> json) {
     return EstimateLine(
       id: json['id']?.toString() ?? '',
@@ -246,7 +272,13 @@ class EstimateDraft extends ChangeNotifier {
     List<String>? termsAndConditions,
     this.gstPercent = 18,
     this.hvacGstPercent = 28,
+    this.includeGst = true,
     this.status = EstimateStatus.drafted,
+    this.rootId,
+    this.revision = 1,
+    this.supersedesId,
+    this.superseded = false,
+    this.revisionNote = '',
     DateTime? updatedAt,
   })  : id = id ?? DateTime.now().millisecondsSinceEpoch.toString(),
         date = date ?? DateTime.now(),
@@ -275,6 +307,19 @@ class EstimateDraft extends ChangeNotifier {
   List<String> termsAndConditions;
   double gstPercent;
   double hvacGstPercent;
+  bool includeGst;
+  String? rootId;
+  int revision;
+  String? supersedesId;
+  bool superseded;
+  String revisionNote;
+
+  String get familyId {
+    final value = rootId?.trim() ?? '';
+    return value.isEmpty ? id : value;
+  }
+
+  String get revisionLabel => 'R$revision';
 
   EstimateTotals get totals {
     var other = 0.0;
@@ -288,13 +333,38 @@ class EstimateDraft extends ChangeNotifier {
     }
     final gst18 = _round2(other * (gstPercent / 100));
     final gst28 = _round2(hvac * (hvacGstPercent / 100));
+    final subtotal = _round2(other + hvac);
     return EstimateTotals(
       otherTaxable: _round2(other),
       hvacTaxable: _round2(hvac),
       gst18: gst18,
       gst28: gst28,
-      grandTotal: _round2(other + hvac + gst18 + gst28),
+      grandTotal: includeGst ? _round2(subtotal + gst18 + gst28) : subtotal,
     );
+  }
+
+  String get gstTransparencyNote {
+    final gst = _gstPercentLabel(gstPercent);
+    final hvac = _gstPercentLabel(hvacGstPercent);
+    final t = totals;
+    if (t.hvacTaxable > 0 && t.gst28 > 0) {
+      return 'Quoted total excludes GST so the project cost is easier to review. GST $gst% (Rs ${indianGrouped(t.gst18)}) will be extra on the final invoice, and GST $hvac% on HVAC/AHU (Rs ${indianGrouped(t.gst28)}).';
+    }
+    return 'Quoted total excludes GST so the project cost is easier to review. GST $gst% (Rs ${indianGrouped(t.gst18)}) will be extra on the final invoice.';
+  }
+
+  List<String> get quotedTerms {
+    final terms = [...effectiveTerms];
+    if (!includeGst) {
+      terms.removeWhere(_isGstExtraClause);
+      terms.insert(0, gstTransparencyNote);
+    }
+    return terms;
+  }
+
+  void setIncludeGst(bool value) {
+    includeGst = value;
+    markChanged();
   }
 
   void replaceLines(List<EstimateLine> next) {
@@ -401,6 +471,34 @@ class EstimateDraft extends ChangeNotifier {
     notifyListeners();
   }
 
+  EstimateDraft spawnRevision({required int nextRevision, String note = ''}) {
+    final now = DateTime.now();
+    return EstimateDraft(
+      id: '${familyId}_r${nextRevision}_${now.microsecondsSinceEpoch}',
+      rootId: familyId,
+      revision: nextRevision,
+      supersedesId: id,
+      revisionNote: note.trim(),
+      client: client,
+      project: project,
+      date: now,
+      carpetArea: carpetArea,
+      brand: brand,
+      companyAddress: companyAddress,
+      companyPhone: companyPhone,
+      estimateType: estimateType,
+      gstPercent: gstPercent,
+      hvacGstPercent: hvacGstPercent,
+      includeGst: includeGst,
+      paymentTerms: [...paymentTerms],
+      exclusions: [...exclusions],
+      notes: [...notes],
+      termsAndConditions: [...termsAndConditions],
+      status: EstimateStatus.drafted,
+      lines: [for (final line in lines) line.clone()],
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'client': client,
@@ -415,10 +513,16 @@ class EstimateDraft extends ChangeNotifier {
         'estimateType': estimateType,
         'gstPercent': gstPercent,
         'hvacGstPercent': hvacGstPercent,
+        'includeGst': includeGst,
         'paymentTerms': paymentTerms,
         'exclusions': exclusions,
         'notes': notes,
         'termsAndConditions': termsAndConditions,
+        'rootId': familyId,
+        'revision': revision,
+        'supersedesId': supersedesId,
+        'superseded': superseded,
+        'revisionNote': revisionNote,
         'lines': [for (final line in lines) line.toJson()],
       };
 
@@ -439,6 +543,12 @@ class EstimateDraft extends ChangeNotifier {
       estimateType: normalizeEstimateType(json['estimateType']?.toString()),
       gstPercent: (json['gstPercent'] as num?)?.toDouble() ?? 18,
       hvacGstPercent: (json['hvacGstPercent'] as num?)?.toDouble() ?? 28,
+      includeGst: json['includeGst'] != false,
+      rootId: json['rootId']?.toString(),
+      revision: (json['revision'] as num?)?.toInt() ?? 1,
+      supersedesId: json['supersedesId']?.toString(),
+      superseded: json['superseded'] == true,
+      revisionNote: json['revisionNote']?.toString() ?? '',
       paymentTerms: [
         for (final item in json['paymentTerms'] as List? ?? const []) item.toString(),
       ],
@@ -508,7 +618,38 @@ class EstimateDraft extends ChangeNotifier {
   }
 }
 
+String estimateDisplayCode(EstimateDraft draft) {
+  final yy = (draft.date.year % 100).toString().padLeft(2, '0');
+  final digits = draft.familyId.replaceAll(RegExp(r'[^0-9]'), '');
+  final tail = digits.length >= 3 ? digits.substring(digits.length - 3) : digits.padLeft(3, '0');
+  final base = 'EST-$yy-$tail';
+  if (draft.revision <= 1) return base;
+  return '$base · ${draft.revisionLabel}';
+}
+
+List<EstimateDraft> currentEstimateRevisions(Iterable<EstimateDraft> drafts) {
+  return [for (final draft in drafts) if (!draft.superseded) draft];
+}
+
+List<EstimateDraft> estimateRevisionHistory(Iterable<EstimateDraft> drafts, EstimateDraft of) {
+  final family = of.familyId;
+  return [
+    for (final draft in drafts)
+      if (draft.familyId == family) draft,
+  ]..sort((a, b) => b.revision.compareTo(a.revision));
+}
+
 double _round2(double value) => (value * 100).roundToDouble() / 100;
+
+String _gstPercentLabel(double value) {
+  if (value == value.roundToDouble()) return value.toStringAsFixed(0);
+  return value.toStringAsFixed(1);
+}
+
+bool _isGstExtraClause(String term) {
+  final text = term.toLowerCase();
+  return text.contains('gst will be extra') || text.contains('gst extra on bill');
+}
 
 int compareEstimateLines(EstimateLine a, EstimateLine b) {
   final byCode = _scopeCodeRank(a.workScopeCode).compareTo(_scopeCodeRank(b.workScopeCode));

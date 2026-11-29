@@ -11,8 +11,11 @@ import '../util/save_export.dart';
 import 'quotation_layout.dart';
 
 class ExcelExporter {
-  static String fileName(EstimateDraft draft) =>
-      '${estimateExportStem(draft.client, draft.id, quotationDate(draft.date))}.xlsx';
+  static String fileName(EstimateDraft draft) {
+    final stem = estimateExportStem(draft.client, draft.familyId, quotationDate(draft.date));
+    if (draft.revision <= 1) return '$stem.xlsx';
+    return '${stem}_${draft.revisionLabel}.xlsx';
+  }
 
   Future<File> export(EstimateDraft draft) async {
     final bytes = await buildBytes(draft);
@@ -116,17 +119,25 @@ class ExcelExporter {
     row += 1;
     write(0, 'GRAND TOTAL');
     write(9, totals.subtotal);
-    row += 1;
-    write(0, 'GST ${draft.gstPercent.toStringAsFixed(0)}%');
-    write(9, totals.gst18);
-    if (totals.hvacTaxable > 0) {
+    if (draft.includeGst) {
       row += 1;
-      write(0, 'GST ${draft.hvacGstPercent.toStringAsFixed(0)}% ON HVAC / AHU');
-      write(9, totals.gst28);
+      write(0, 'GST ${draft.gstPercent.toStringAsFixed(0)}%');
+      write(9, totals.gst18);
+      if (totals.hvacTaxable > 0) {
+        row += 1;
+        write(0, 'GST ${draft.hvacGstPercent.toStringAsFixed(0)}% ON HVAC / AHU');
+        write(9, totals.gst28);
+      }
+      row += 1;
+      write(0, 'TOTAL PROJECT COST WITH GST');
+      write(9, totals.grandTotal);
+    } else {
+      row += 1;
+      write(0, 'TOTAL PROJECT COST (EXCL. GST)');
+      write(9, totals.grandTotal);
+      row += 1;
+      write(0, draft.gstTransparencyNote);
     }
-    row += 1;
-    write(0, 'TOTAL PROJECT COST WITH GST');
-    write(9, totals.grandTotal);
     row += 1;
     write(0, 'TOTAL (1 TO ${sections.length})');
     write(9, totals.grandTotal);
@@ -134,7 +145,7 @@ class ExcelExporter {
     write(0, 'OTHER TERMS AND CONDITIONS-');
     row += 1;
     var n = 1;
-    for (final term in draft.effectiveTerms) {
+    for (final term in draft.quotedTerms) {
       write(0, '$n. $term');
       n += 1;
       row += 1;

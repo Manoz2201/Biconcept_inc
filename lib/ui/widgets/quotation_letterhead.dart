@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../export/quotation_layout.dart';
 import '../../models/company_profile.dart';
 import '../../models/estimate_document.dart';
+import 'estimate_company_logo.dart';
 
 const _teal = Color(0xFF2EC4B6);
 const _headerHeight = 112.0;
@@ -17,6 +18,7 @@ class QuotationLetterhead extends StatelessWidget {
     required this.companyAddress,
     required this.companyPhone,
     required this.estimateType,
+    this.estimateLogoFileId,
     this.onEstimateTypeTap,
   });
 
@@ -26,6 +28,7 @@ class QuotationLetterhead extends StatelessWidget {
   final String companyAddress;
   final String companyPhone;
   final String estimateType;
+  final String? estimateLogoFileId;
   final VoidCallback? onEstimateTypeTap;
 
   @override
@@ -43,13 +46,10 @@ class QuotationLetterhead extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Image.asset(
-                    estimateCompanyLogoAsset,
+                  EstimateCompanyLogo(
+                    fileId: estimateLogoFileId,
                     height: _logoHeight,
                     width: 280,
-                    fit: BoxFit.contain,
-                    alignment: Alignment.centerLeft,
-                    filterQuality: FilterQuality.high,
                   ),
                   const Spacer(),
                   Column(

@@ -107,6 +107,7 @@ class EstimateAnalytics {
     }
 
     for (final draft in drafts) {
+      if (draft.superseded) continue;
       final total = draft.totals.grandTotal;
       pipeline += total;
       switch (draft.status) {

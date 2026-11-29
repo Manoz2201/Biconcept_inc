@@ -71,4 +71,26 @@ void main() {
     expect(listed.single.id, 'c1');
     expect(listed.single.project, 'Villa');
   });
+
+  test('deleted clients stay gone after lead import and estimate sync', () async {
+    final dir = await Directory.systemTemp.createTemp('biconcept_clients');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = ClientStore()..overrideDirectory = dir;
+    final client = ClientRecord(id: 'c1', name: 'Asha', email: 'asha@example.com');
+    await store.save(client, syncToCloud: false);
+    await store.delete(client.id, syncToCloud: false);
+
+    expect(await store.list(), isEmpty);
+
+    await store.mergeRemoteLeads([
+      ClientRecord(id: 'c1', name: 'Asha', email: 'asha@example.com'),
+      ClientRecord(id: 'lead_asha', name: 'Asha Kumar', email: 'asha@example.com'),
+    ]);
+    await store.syncFromEstimates([
+      EstimateDraft(id: 'e1', client: 'Asha', project: 'Villa'),
+    ]);
+
+    expect(await store.list(), isEmpty);
+    expect(await store.isForgotten(client), isTrue);
+  });
 }

@@ -245,6 +245,7 @@ AppPrefsCache mergeCompanyPrefs(AppPrefsCache local, AppPrefsCache remote) {
     brand: newer.brand,
     companyAddress: newer.companyAddress,
     companyPhone: newer.companyPhone,
+    estimateLogoFileId: newer.estimateLogoFileId,
     gstPercent: newer.gstPercent,
     hvacGstPercent: newer.hvacGstPercent,
     recentAreaNames: List<String>.from(newer.recentAreaNames),
@@ -257,6 +258,8 @@ AppPrefsCache mergeCompanyPrefs(AppPrefsCache local, AppPrefsCache remote) {
     cfApiToken: keep(newer.cfApiToken, older.cfApiToken),
     githubRepo: keep(newer.githubRepo, older.githubRepo),
     githubToken: keep(newer.githubToken, older.githubToken),
+    geminiApiKey: keep(newer.geminiApiKey, older.geminiApiKey),
+    geminiModel: keep(newer.geminiModel, older.geminiModel),
     savedAt: newer.savedAt ?? older.savedAt,
   );
 }
@@ -329,9 +332,11 @@ class AppwriteSync {
   }) async {
     if (setupTables) await ensureSchema(settings);
     final remote = await pull(settings);
-    final merged = mergeCloudSnapshots(
-      CloudSnapshot(clients: localClients, estimates: localEstimates),
-      remote,
+    final merged = await dropForgottenRecords(
+      mergeCloudSnapshots(
+        CloudSnapshot(clients: localClients, estimates: localEstimates),
+        remote,
+      ),
     );
     await _pushSnapshot(settings, merged);
     await applyLocally(merged);
@@ -352,9 +357,11 @@ class AppwriteSync {
   }) async {
     if (setupTables) await ensureSchema(settings);
     final remote = await pull(settings);
-    final merged = mergeCloudSnapshots(
-      CloudSnapshot(clients: localClients, estimates: localEstimates),
-      remote,
+    final merged = await dropForgottenRecords(
+      mergeCloudSnapshots(
+        CloudSnapshot(clients: localClients, estimates: localEstimates),
+        remote,
+      ),
     );
     await applyLocally(merged);
     final catalogItems = await _syncCatalogAndCompany(settings, push: false);

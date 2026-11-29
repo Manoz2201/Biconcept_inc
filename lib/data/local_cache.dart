@@ -14,6 +14,7 @@ class AppPrefsCache {
     this.brand = defaultCompanyBrand,
     this.companyAddress = defaultCompanyAddress,
     this.companyPhone = defaultCompanyPhone,
+    this.estimateLogoFileId = '',
     this.gstPercent = 18,
     this.hvacGstPercent = 28,
     List<String>? recentAreaNames,
@@ -26,6 +27,8 @@ class AppPrefsCache {
     this.cfApiToken = '',
     this.githubRepo = '',
     this.githubToken = '',
+    this.geminiApiKey = '',
+    this.geminiModel = '',
     this.savedAt,
   })  : recentAreaNames = recentAreaNames ?? <String>[],
         recentWorkTypeIds = recentWorkTypeIds ?? <String>[],
@@ -34,6 +37,7 @@ class AppPrefsCache {
   String brand;
   String companyAddress;
   String companyPhone;
+  String estimateLogoFileId;
   double gstPercent;
   double hvacGstPercent;
   List<String> recentAreaNames;
@@ -46,12 +50,15 @@ class AppPrefsCache {
   String cfApiToken;
   String githubRepo;
   String githubToken;
+  String geminiApiKey;
+  String geminiModel;
   DateTime? savedAt;
 
   Map<String, dynamic> toJson() => {
         'brand': brand,
         'companyAddress': companyAddress,
         'companyPhone': companyPhone,
+        'estimateLogoFileId': estimateLogoFileId,
         'gstPercent': gstPercent,
         'hvacGstPercent': hvacGstPercent,
         'recentAreaNames': recentAreaNames,
@@ -64,6 +71,8 @@ class AppPrefsCache {
         'cfApiToken': cfApiToken,
         'githubRepo': githubRepo,
         'githubToken': githubToken,
+        'geminiApiKey': geminiApiKey,
+        'geminiModel': geminiModel,
         'savedAt': savedAt?.toIso8601String(),
       };
 
@@ -72,6 +81,7 @@ class AppPrefsCache {
       brand: json['brand']?.toString() ?? defaultCompanyBrand,
       companyAddress: json['companyAddress']?.toString() ?? defaultCompanyAddress,
       companyPhone: json['companyPhone']?.toString() ?? defaultCompanyPhone,
+      estimateLogoFileId: json['estimateLogoFileId']?.toString() ?? '',
       gstPercent: (json['gstPercent'] as num?)?.toDouble() ?? 18,
       hvacGstPercent: (json['hvacGstPercent'] as num?)?.toDouble() ?? 28,
       recentAreaNames: _strings(json['recentAreaNames']),
@@ -84,6 +94,8 @@ class AppPrefsCache {
       cfApiToken: json['cfApiToken']?.toString() ?? '',
       githubRepo: json['githubRepo']?.toString() ?? '',
       githubToken: json['githubToken']?.toString() ?? '',
+      geminiApiKey: json['geminiApiKey']?.toString() ?? '',
+      geminiModel: json['geminiModel']?.toString() ?? '',
       savedAt: DateTime.tryParse(json['savedAt']?.toString() ?? ''),
     );
   }

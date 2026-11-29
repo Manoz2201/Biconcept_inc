@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,18 +13,25 @@ import '../data/appwrite_auto_sync.dart';
 import '../data/cache_backup.dart';
 import '../data/catalog_repository.dart';
 import '../data/local_cache.dart';
+import '../agent/gemini_client.dart';
 import '../agent/workers_ai_proxy.dart';
+import '../data/caller_id_service.dart';
 import '../data/settings_store.dart';
 import '../features/auth/presentation/providers/auth_providers.dart';
+import '../features/catalog/data/storage_repository.dart';
+import '../features/catalog/domain/storage_repository.dart';
 import '../features/rbac/domain/permission.dart';
 import '../models/company_profile.dart';
+import '../models/estimate_models.dart';
 import '../theme/app_theme.dart';
 import '../util/backup_io.dart';
 import 'widgets/color_theme_selector.dart';
 import '../util/format.dart';
 import '../util/open_export.dart';
+import 'estimate_pdf_recover.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'widgets/estimate_company_logo.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, this.embedded = false, this.onAppDataChanged});
@@ -40,6 +48,7 @@ class SettingsPageState extends State<SettingsPage> {
   final _updates = AppUpdateService();
   final _cfAccount = TextEditingController();
   final _cfToken = TextEditingController();
+  final _geminiKey = TextEditingController();
   final _ghToken = TextEditingController();
   final _brand = TextEditingController();
   final _address = TextEditingController();
@@ -66,6 +75,11 @@ class SettingsPageState extends State<SettingsPage> {
   bool _agentSaving = false;
   bool _tokenTesting = false;
   String? _tokenTestResult;
+  bool _geminiTesting = false;
+  String? _geminiTestResult;
+  String _geminiModel = SettingsStore.defaultGeminiModel;
+  String _estimateLogoFileId = '';
+  bool _estimateLogoBusy = false;
 
   @override
   void initState() {
@@ -82,8 +96,19 @@ class SettingsPageState extends State<SettingsPage> {
       if (!AppwriteAutoSync.instance.busy) {
         _companySaving = false;
         _agentSaving = false;
+        unawaited(_refreshGeminiFromCloud());
       }
     });
+  }
+
+  Future<void> _refreshGeminiFromCloud() async {
+    if (_hydrating || _agentSaving) return;
+    final gemini = await _store.loadGemini();
+    if (!mounted || _agentSaving) return;
+    _hydrating = true;
+    _geminiKey.text = gemini.apiKey;
+    setState(() => _geminiModel = gemini.model);
+    _hydrating = false;
   }
 
   void _listenForAutoSave() {
@@ -94,6 +119,7 @@ class SettingsPageState extends State<SettingsPage> {
     _hvacGst.addListener(_scheduleCompanySave);
     _cfAccount.addListener(_scheduleAgentSave);
     _cfToken.addListener(_scheduleAgentSave);
+    _geminiKey.addListener(_scheduleAgentSave);
     _ghToken.addListener(_scheduleGithubSave);
   }
 
@@ -130,6 +156,9 @@ class SettingsPageState extends State<SettingsPage> {
     final cloudflare = await _store.loadCloudflare();
     _cfAccount.text = cloudflare.accountId;
     _cfToken.text = cloudflare.apiToken;
+    final gemini = await _store.loadGemini();
+    _geminiKey.text = gemini.apiKey;
+    _geminiModel = gemini.model;
     final github = await _store.loadGitHub();
     _ghToken.text = github.token;
     _brand.text = prefs.brand;
@@ -137,6 +166,7 @@ class SettingsPageState extends State<SettingsPage> {
     _phone.text = prefs.companyPhone;
     _gst.text = prefs.gstPercent.toStringAsFixed(0);
     _hvacGst.text = prefs.hvacGstPercent.toStringAsFixed(0);
+    _estimateLogoFileId = prefs.estimateLogoFileId.trim();
     _cachePath = CatalogRepository.instance.lastCachePath ?? await LocalCache.instance.catalogPath();
     _cacheSavedAt = CatalogRepository.instance.lastCatalogSave ?? prefs.savedAt;
     _lastSyncedAt = AppwriteAutoSync.instance.lastSyncedAt ?? (await _store.loadAppwrite()).lastSyncedAt;
@@ -165,6 +195,7 @@ class SettingsPageState extends State<SettingsPage> {
     _hvacGst.removeListener(_scheduleCompanySave);
     _cfAccount.removeListener(_scheduleAgentSave);
     _cfToken.removeListener(_scheduleAgentSave);
+    _geminiKey.removeListener(_scheduleAgentSave);
     _ghToken.removeListener(_scheduleGithubSave);
     if (!_hydrating) {
       unawaited(_saveCompany(silent: true));
@@ -173,6 +204,7 @@ class SettingsPageState extends State<SettingsPage> {
     }
     _cfAccount.dispose();
     _cfToken.dispose();
+    _geminiKey.dispose();
     _ghToken.dispose();
     _brand.dispose();
     _address.dispose();
@@ -778,6 +810,14 @@ class SettingsPageState extends State<SettingsPage> {
                 : 'Restore from a previous system snapshot.',
             onTap: kIsWeb ? null : _restoreBackup,
           ),
+          const SizedBox(height: 10),
+          _BackupTile(
+            icon: Icons.picture_as_pdf_outlined,
+            badge: '.PDF',
+            title: 'Recover estimate PDF',
+            subtitle: 'Restore a deleted client and estimate from an exported quotation PDF.',
+            onTap: _recoverEstimatePdf,
+          ),
         ],
       ),
     );
@@ -863,6 +903,76 @@ class SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ],
+          const SizedBox(height: 24),
+          const Divider(),
+          const SizedBox(height: 16),
+          Text('Gemini competitor compare', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          Text(
+            'Gemini Flash reads competitor PDFs as page images and writes a comparative estimate. The API key is saved to the Appwrite company table so every device can use it.',
+            style: TextStyle(color: AppColors.muted),
+          ),
+          const SizedBox(height: 16),
+          _LabeledField(
+            label: 'Gemini API key',
+            child: TextField(
+              controller: _geminiKey,
+              obscureText: _obscure,
+              style: const TextStyle(fontFamily: 'Consolas', fontSize: 14),
+              decoration: _fieldDecoration(hint: 'Google AI Studio API key'),
+            ),
+          ),
+          const SizedBox(height: 16),
+          _LabeledField(
+            label: 'Gemini model',
+            child: InputDecorator(
+              decoration: _fieldDecoration(),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: kGeminiModelChoices.any((choice) => choice.id == _geminiModel)
+                      ? _geminiModel
+                      : kGeminiDefaultModel,
+                  items: [
+                    for (final choice in kGeminiModelChoices)
+                      DropdownMenuItem(value: choice.id, child: Text(choice.label)),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    setState(() => _geminiModel = value);
+                    _scheduleAgentSave();
+                  },
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: _geminiTesting ? null : _testGemini,
+              icon: _geminiTesting
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.auto_awesome_outlined, size: 18),
+              label: Text(_geminiTesting ? 'Testing…' : 'Test Gemini'),
+            ),
+          ),
+          if (_geminiTestResult != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _geminiTestResult!,
+              style: TextStyle(
+                color: (_geminiTestResult ?? '').toLowerCase().startsWith('gemini is ready')
+                    ? AppColors.primary
+                    : AppColors.down,
+                fontSize: 13,
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Align(
             alignment: Alignment.centerRight,
@@ -895,6 +1005,11 @@ class SettingsPageState extends State<SettingsPage> {
           _LabeledField(
             label: 'Brand Name',
             child: TextField(controller: _brand, decoration: _fieldDecoration()),
+          ),
+          const SizedBox(height: 16),
+          _LabeledField(
+            label: 'Estimate logo',
+            child: _estimateLogoPicker(),
           ),
           const SizedBox(height: 16),
           _LabeledField(
@@ -986,6 +1101,84 @@ class SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Widget _estimateLogoPicker() {
+    final hasCustom = _estimateLogoFileId.trim().isNotEmpty;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: AppColors.background, borderRadius: BorderRadius.circular(16)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          EstimateCompanyLogo(
+            fileId: hasCustom ? _estimateLogoFileId : null,
+            height: 72,
+            width: 280,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Used only on estimate headers and PDFs. The app and website logo stay unchanged.',
+            style: TextStyle(color: AppColors.muted, fontSize: 13, height: 1.35),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _estimateLogoBusy ? null : _pickEstimateLogo,
+                icon: _estimateLogoBusy
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                label: Text(hasCustom ? 'Replace logo' : 'Upload logo'),
+              ),
+              if (hasCustom)
+                TextButton(
+                  onPressed: _estimateLogoBusy ? null : _clearEstimateLogo,
+                  child: const Text('Use default'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickEstimateLogo() async {
+    final picked = await FilePicker.platform.pickFiles(type: FileType.image, withData: true);
+    final file = picked?.files.single;
+    final bytes = file?.bytes;
+    if (file == null || bytes == null || !mounted) return;
+    setState(() => _estimateLogoBusy = true);
+    final uploaded = await StorageRepositoryImpl().uploadPortfolioImage(
+      UploadBytes(bytes: bytes, filename: file.name),
+    );
+    if (!mounted) return;
+    await uploaded.when(
+      success: (id) async {
+        setState(() {
+          _estimateLogoFileId = id;
+          _estimateLogoBusy = false;
+          _companySaving = true;
+        });
+        await _saveCompany(silent: true);
+      },
+      failure: (error) async {
+        setState(() => _estimateLogoBusy = false);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.userMessage)));
+      },
+    );
+  }
+
+  Future<void> _clearEstimateLogo() async {
+    setState(() {
+      _estimateLogoFileId = '';
+      _companySaving = true;
+    });
+    await _saveCompany(silent: true);
+  }
+
   InputDecoration _fieldDecoration({String? hint, Widget? suffix}) {
     return InputDecoration(
       hintText: hint,
@@ -1008,12 +1201,39 @@ class SettingsPageState extends State<SettingsPage> {
     await _store.saveCloudflare(
       CloudflareAiSettings(accountId: accountId, apiToken: apiToken),
     );
+    await _store.saveGemini(
+      GeminiSettings(apiKey: _geminiKey.text, model: _geminiModel),
+    );
     if (!mounted) return;
     setState(() => _agentSaving = false);
     if (silent) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Agent credentials saved to Appwrite')),
     );
+  }
+
+  Future<void> _testGemini() async {
+    setState(() {
+      _geminiTesting = true;
+      _geminiTestResult = null;
+    });
+    await _saveAgent(silent: true);
+    final client = GeminiClient(apiKey: _geminiKey.text, model: canonicalizeGeminiModel(_geminiModel));
+    try {
+      final result = await client.ping();
+      if (result.resolvedModel != null && result.resolvedModel != _geminiModel) {
+        _geminiModel = result.resolvedModel!;
+        await _saveAgent(silent: true);
+      }
+      if (!mounted) return;
+      setState(() => _geminiTestResult = result.message);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _geminiTestResult = '$error');
+    } finally {
+      client.close();
+      if (mounted) setState(() => _geminiTesting = false);
+    }
   }
 
   Future<void> _testToken() async {
@@ -1136,6 +1356,7 @@ class SettingsPageState extends State<SettingsPage> {
       if (phone.isNotEmpty) prefs.companyPhone = phone;
       if (gst != null) prefs.gstPercent = gst;
       if (hvacGst != null) prefs.hvacGstPercent = hvacGst;
+      prefs.estimateLogoFileId = _estimateLogoFileId.trim();
     });
     if (!mounted) return;
     setState(() => _companySaving = false);
@@ -1213,6 +1434,19 @@ class SettingsPageState extends State<SettingsPage> {
           FilledButton(onPressed: () => Navigator.pop(context), child: const Text('OK')),
         ],
       ),
+    );
+  }
+
+  Future<void> _recoverEstimatePdf() async {
+    EstimateCatalog? catalog;
+    try {
+      catalog = await CatalogRepository.instance.load();
+    } catch (_) {}
+    if (!mounted) return;
+    await recoverEstimatesFromPdf(
+      context,
+      catalog: catalog,
+      onDone: widget.onAppDataChanged,
     );
   }
 
@@ -1315,14 +1549,16 @@ class _SettingsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return SizedBox(
       width: double.infinity,
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
+      child: Material(
         color: color ?? AppPalette.of(context).surface,
         borderRadius: BorderRadius.circular(24),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: child,
+        ),
       ),
-      child: child,
     );
   }
 }
@@ -1441,17 +1677,19 @@ class _AccountCard extends ConsumerWidget {
     final session = ref.watch(sessionControllerProvider);
     final user = session.user;
     final palette = AppPalette.of(context);
-    return Container(
+    return SizedBox(
       width: double.infinity,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
+      child: Material(
         color: palette.surface,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: palette.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(color: palette.border),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
           Text(
             user == null ? 'Account' : user.name,
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
@@ -1529,6 +1767,16 @@ class _AccountCard extends ConsumerWidget {
               title: const Text('Projects'),
               subtitle: const Text('Milestones, tasks, documents, and timesheets'),
               onTap: () => context.push('/admin/projects'),
+            ),
+          ),
+          PermissionGate(
+            permission: Permission.realtyView,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.holiday_village_outlined),
+              title: const Text('Real estate'),
+              subtitle: const Text('Projects, inventory types, and unit details'),
+              onTap: () => context.push('/realty'),
             ),
           ),
           PermissionGate(
@@ -1651,6 +1899,7 @@ class _AccountCard extends ConsumerWidget {
               onTap: () => context.push('/notifications'),
             ),
           ),
+          const _CallerIdTile(),
           PermissionGate(
             permission: Permission.budgetView,
             child: ListTile(
@@ -1766,13 +2015,75 @@ class _AccountCard extends ConsumerWidget {
             child: OutlinedButton(
               onPressed: () async {
                 await ref.read(sessionControllerProvider.notifier).logout();
-                if (context.mounted) context.go('/login');
+                if (context.mounted) context.go('/pin');
               },
-              child: const Text('Sign out'),
+              child: const Text('Lock'),
             ),
           ),
-        ],
+            ],
+          ),
+        ),
       ),
+    );
+  }
+}
+
+class _CallerIdTile extends StatefulWidget {
+  const _CallerIdTile();
+
+  @override
+  State<_CallerIdTile> createState() => _CallerIdTileState();
+}
+
+class _CallerIdTileState extends State<_CallerIdTile> {
+  CallerIdStatus _status = const CallerIdStatus();
+  var _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final status = await CallerIdService.instance.status();
+    if (!mounted) return;
+    setState(() => _status = status);
+  }
+
+  Future<void> _toggle(bool enabled) async {
+    setState(() => _busy = true);
+    final ok = await CallerIdService.instance.setEnabled(enabled);
+    await _refresh();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (enabled && !ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Allow phone and call-log access to identify clients.')),
+      );
+    } else if (enabled && !_status.hasOverlayPermission) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Allow “display over other apps” so the client name can appear on the call screen.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final subtitle = !_status.available
+        ? 'Available on Android phones. Unknown numbers stay silent.'
+        : _status.enabled
+            ? (_status.clientCount == 0
+                ? 'On. Add a phone number to a client to identify them.'
+                : 'On. ${_status.clientCount} clients can be identified.')
+            : 'Show a popup only when a saved client is calling.';
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      secondary: const Icon(Icons.phone_in_talk_outlined),
+      title: const Text('Client caller ID'),
+      subtitle: Text(subtitle),
+      value: _status.enabled,
+      onChanged: !_status.available || _busy ? null : _toggle,
     );
   }
 }

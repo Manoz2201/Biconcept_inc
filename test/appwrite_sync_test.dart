@@ -69,11 +69,29 @@ void main() {
       project: 'Villa',
       status: EstimateStatus.completed,
       updatedAt: DateTime.utc(2026, 8, 20),
+      lines: [
+        EstimateLine(
+          id: 'l1',
+          workTypeId: 'wt',
+          workType: 'Flooring',
+          serialNo: 1,
+          scopeId: 's1',
+          name: 'Tiles',
+          description: 'vitrified',
+          unit: 'sqft',
+          quantity: 10,
+          quantityConfirmed: true,
+          unitRate: 150,
+        ),
+      ],
     );
     final restored = estimateFromAppwriteRow(estimateToAppwriteRow(draft));
     expect(restored.id, 'e1');
     expect(restored.client, 'Asha');
     expect(restored.status, EstimateStatus.completed);
+    expect(restored.lines, hasLength(1));
+    expect(restored.lines.first.name, 'Tiles');
+    expect(restored.lines.first.netPrice, 1500);
   });
 
   test('AppwriteCloudSettings is configured with project coordinates', () {
@@ -124,22 +142,28 @@ void main() {
       brand: 'BiConcept',
       companyAddress: 'Noida',
       companyPhone: '+91 8178869148',
+      estimateLogoFileId: 'logo-file-1',
       gstPercent: 18,
       hvacGstPercent: 28,
       cfAccountId: 'account-1',
       cfApiToken: 'cf-token',
       githubToken: 'gh-token',
+      geminiApiKey: 'gemini-key',
+      geminiModel: 'gemini-2.0-flash',
       savedAt: DateTime.utc(2026, 8, 21, 2),
     );
     final restored = companyFromAppwriteRow(companyToAppwriteRow(prefs));
     expect(restored.brand, 'BiConcept');
     expect(restored.companyAddress, 'Noida');
     expect(restored.companyPhone, '+91 8178869148');
+    expect(restored.estimateLogoFileId, 'logo-file-1');
     expect(restored.gstPercent, 18);
     expect(restored.hvacGstPercent, 28);
     expect(restored.cfAccountId, 'account-1');
     expect(restored.cfApiToken, 'cf-token');
     expect(restored.githubToken, 'gh-token');
+    expect(restored.geminiApiKey, 'gemini-key');
+    expect(restored.geminiModel, 'gemini-2.0-flash');
   });
 
   test('mergeCompanyPrefs keeps credentials when the newer snapshot omits them', () {
@@ -148,6 +172,8 @@ void main() {
       cfAccountId: 'account-1',
       cfApiToken: 'cf-token',
       githubToken: 'gh-token',
+      geminiApiKey: 'gemini-key',
+      geminiModel: 'gemini-2.0-flash',
       savedAt: DateTime.utc(2026, 1, 1),
     );
     final newer = AppPrefsCache(brand: 'New', savedAt: DateTime.utc(2026, 8, 20));
@@ -156,6 +182,8 @@ void main() {
     expect(merged.cfAccountId, 'account-1');
     expect(merged.cfApiToken, 'cf-token');
     expect(merged.githubToken, 'gh-token');
+    expect(merged.geminiApiKey, 'gemini-key');
+    expect(merged.geminiModel, 'gemini-2.0-flash');
   });
 
   test('mergeCompanyPrefs keeps the newer savedAt', () {

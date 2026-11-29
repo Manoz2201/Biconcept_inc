@@ -47,8 +47,11 @@ final emailValidationServiceProvider = Provider<EmailValidationService>((ref) {
 class SessionController extends Notifier<SessionState> {
   @override
   SessionState build() {
-    Future.microtask(restore);
-    return const SessionState(isLoading: true);
+    return const SessionState();
+  }
+
+  void unlock(User user) {
+    state = SessionState(user: user, isAuthenticated: true);
   }
 
   AuthRepository get _repo => ref.read(authRepositoryProvider);
@@ -128,7 +131,9 @@ class SessionController extends Notifier<SessionState> {
   }
 
   Future<void> logout() async {
-    await _repo.logout();
+    try {
+      await _repo.logout();
+    } catch (_) {}
     state = const SessionState();
   }
 

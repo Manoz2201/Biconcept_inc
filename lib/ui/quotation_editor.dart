@@ -10,6 +10,7 @@ import '../agent/estimate_agent.dart';
 import '../core/config/env.dart';
 import '../data/catalog_repository.dart';
 import '../data/draft_store.dart';
+import '../data/estimate_revisions.dart';
 import '../data/local_cache.dart';
 import '../data/schedule.dart';
 import '../export/excel_exporter.dart';
@@ -24,8 +25,11 @@ import '../theme/app_theme.dart';
 import '../util/format.dart';
 import '../util/save_export.dart';
 import 'agent_panel.dart';
+import 'competitor_compare_page.dart';
+import 'estimate_revision_dialogs.dart';
 import 'estimate_type_picker.dart';
 import 'terms_editor.dart';
+import 'widgets/estimate_company_logo.dart';
 
 class QuotationEditorPage extends StatefulWidget {
   const QuotationEditorPage({super.key, required this.catalog, required this.draft});
@@ -49,6 +53,7 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
   bool _showAgent = true;
   String _companyAddress = '';
   String _companyPhone = '';
+  String? _estimateLogoFileId;
   final _hScroll = ScrollController();
   final _agentKey = GlobalKey<CollapsibleAgentPanelState>();
 
@@ -91,6 +96,7 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
       if (draft.companyPhone.trim().isEmpty) {
         draft.companyPhone = _companyPhone;
       }
+      _estimateLogoFileId = prefs.estimateLogoFileId.trim().isEmpty ? null : prefs.estimateLogoFileId.trim();
     });
   }
 
@@ -138,7 +144,7 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(child: _editorShell(compact: compact, wide: wide)),
-                if (!compact) ...[
+                if (!compact && !draft.superseded) ...[
                   const VerticalDivider(width: 1),
                   CollapsibleAgentPanel(
                     key: _agentKey,
@@ -162,7 +168,23 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _editorTopBar(compact: compact, wide: wide),
-        Expanded(child: _document(compact: compact)),
+        if (draft.superseded)
+          Material(
+            color: AppColors.primaryDim,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Text(
+                'This is ${draft.revisionLabel} on file. It stays as a record. Use Revise quote on the current version to negotiate.',
+                style: TextStyle(color: AppColors.text, height: 1.35),
+              ),
+            ),
+          ),
+        Expanded(
+          child: IgnorePointer(
+            ignoring: draft.superseded,
+            child: _document(compact: compact),
+          ),
+        ),
       ],
     );
   }
@@ -197,6 +219,13 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
                       ),
                     ),
                     _StatusPulse(status: draft.status),
+                    if (draft.revision > 1 || draft.superseded)
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(
+                          draft.superseded ? '${draft.revisionLabel} record' : draft.revisionLabel,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -208,10 +237,10 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
               ],
               IconButton(
                 tooltip: 'Save',
-                onPressed: _saving ? null : _save,
+                onPressed: _saving || draft.superseded ? null : _save,
                 icon: const Icon(Icons.check_circle_outline),
               ),
-              if (compact)
+              if (compact && !draft.superseded)
                 AgentLauncherButton(onPressed: _openAgentSheet),
               PopupMenuButton<String>(
                 tooltip: 'More',
@@ -231,6 +260,12 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
                       _editTerms();
                     case 'schedule':
                       _createPaymentSchedule();
+                    case 'revise':
+                      _reviseQuote();
+                    case 'history':
+                      _showHistory();
+                    case 'compare':
+                      _compareCompetitor();
                     case 'type':
                       _editEstimateType();
                     case 'delete':
@@ -254,6 +289,10 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
                   const PopupMenuItem(value: 'status:completed', child: Text('Save as Completed')),
                   const PopupMenuItem(value: 'status:finalized', child: Text('Save as Finalized')),
                   const PopupMenuDivider(),
+                  if (!draft.superseded)
+                    const PopupMenuItem(value: 'revise', child: Text('Revise quote')),
+                  const PopupMenuItem(value: 'history', child: Text('Revision history')),
+                  const PopupMenuItem(value: 'compare', child: Text('Compare competitor quote')),
                   const PopupMenuItem(value: 'terms', child: Text('Terms and conditions')),
                   const PopupMenuItem(value: 'schedule', child: Text('Payment schedule from T&C')),
                   const PopupMenuItem(value: 'type', child: Text('Change estimate type')),
@@ -268,10 +307,9 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
   }
 
   String _quotationCode() {
-    final yy = (draft.date.year % 100).toString().padLeft(2, '0');
-    final digits = draft.id.replaceAll(RegExp(r'[^0-9]'), '');
-    final tail = digits.length >= 3 ? digits.substring(digits.length - 3) : digits.padLeft(3, '0');
-    return 'qt-$yy-$tail';
+    final code = estimateDisplayCode(draft);
+    if (code.startsWith('EST-')) return 'qt-${code.substring(4).toLowerCase()}';
+    return code;
   }
 
   Widget _document({required bool compact}) {
@@ -350,16 +388,10 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
       children: [
         Align(
           alignment: Alignment.centerLeft,
-          child: ColoredBox(
-            color: Colors.white,
-            child: Image.asset(
-              estimateCompanyLogoAsset,
-              height: compact ? 56 : 72,
-              width: compact ? 200 : 280,
-              fit: BoxFit.contain,
-              alignment: Alignment.centerLeft,
-              filterQuality: FilterQuality.high,
-            ),
+          child: EstimateCompanyLogo(
+            fileId: _estimateLogoFileId,
+            height: compact ? 56 : 72,
+            width: compact ? 200 : 280,
           ),
         ),
         const SizedBox(height: 10),
@@ -541,20 +573,43 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _moneyRow('Subtotal', inr(totals.subtotal)),
-        const SizedBox(height: 8),
-        _moneyRow(
-          'Taxes (GST)',
-          inr(totals.gst18),
-          badge: '${draft.gstPercent.toStringAsFixed(0)}%',
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Include GST in quoted total',
+                style: TextStyle(color: AppColors.muted, fontSize: 13),
+              ),
+            ),
+            Switch(
+              value: draft.includeGst,
+              onChanged: draft.setIncludeGst,
+            ),
+          ],
         ),
-        if (totals.hvacTaxable > 0) ...[
+        Text(
+          draft.includeGst
+              ? 'GST is added to the quoted total.'
+              : 'GST is left off the quoted total for clients who find the inclusive figure high.',
+          style: TextStyle(color: AppColors.muted, fontSize: 11),
+        ),
+        const SizedBox(height: 12),
+        _moneyRow('Subtotal', inr(totals.subtotal)),
+        if (draft.includeGst) ...[
           const SizedBox(height: 8),
           _moneyRow(
-            'HVAC GST',
-            inr(totals.gst28),
-            badge: '${draft.hvacGstPercent.toStringAsFixed(0)}%',
+            'Taxes (GST)',
+            inr(totals.gst18),
+            badge: '${draft.gstPercent.toStringAsFixed(0)}%',
           ),
+          if (totals.hvacTaxable > 0) ...[
+            const SizedBox(height: 8),
+            _moneyRow(
+              'HVAC GST',
+              inr(totals.gst28),
+              badge: '${draft.hvacGstPercent.toStringAsFixed(0)}%',
+            ),
+          ],
         ],
         const SizedBox(height: 10),
         Divider(height: 1, color: AppColors.outline.withValues(alpha: 0.35)),
@@ -576,7 +631,10 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
                       style: TextStyle(color: AppColors.primarySoft, fontSize: 11, letterSpacing: 1.5, fontWeight: FontWeight.w600),
                     ),
                     SizedBox(height: 4),
-                    Text('INR · incl. GST', style: TextStyle(color: AppColors.muted, fontSize: 10)),
+                    Text(
+                      draft.includeGst ? 'INR · incl. GST' : 'INR · excl. GST',
+                      style: TextStyle(color: AppColors.muted, fontSize: 10),
+                    ),
                   ],
                 ),
               ),
@@ -598,6 +656,13 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
             ],
           ),
         ),
+        if (!draft.includeGst) ...[
+          const SizedBox(height: 10),
+          Text(
+            draft.gstTransparencyNote,
+            style: TextStyle(color: AppColors.muted, fontSize: 12, height: 1.35),
+          ),
+        ],
         const SizedBox(height: 8),
         Align(
           alignment: Alignment.centerRight,
@@ -1355,6 +1420,40 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
     );
   }
 
+  Future<void> _reviseQuote() async {
+    if (draft.superseded) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Open the current quote to create the next revision.')),
+      );
+      return;
+    }
+    final all = await _store.list();
+    if (!mounted) return;
+    final next = await createEstimateRevision(context, draft, existing: all);
+    if (next == null || !mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => QuotationEditorPage(catalog: catalog, draft: next),
+      ),
+    );
+  }
+
+  Future<void> _compareCompetitor() {
+    return compareWithCompetitorQuote(context, draft: draft, catalog: catalog);
+  }
+
+  Future<void> _showHistory() async {
+    final all = await _store.list();
+    if (!mounted) return;
+    await showEstimateRevisionHistory(
+      context,
+      draft: draft,
+      catalog: catalog,
+      drafts: all,
+      onChanged: () async {},
+    );
+  }
+
   Future<void> _editEstimateType() async {
     final result = await showEstimateTypePicker(context, current: draft.estimateType);
     if (result == null || !mounted) return;
@@ -1379,9 +1478,17 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await _store.delete(draft.id);
-    if (!mounted) return;
-    Navigator.of(context).pop();
+    try {
+      final all = await _store.list();
+      await deleteEstimateKeepingHistory(draft, store: _store, existing: all);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete estimate: $error')),
+      );
+    }
   }
 
   Future<void> _saveAs(EstimateStatus status) async {
@@ -1390,6 +1497,12 @@ class _QuotationEditorPageState extends State<QuotationEditorPage> {
   }
 
   Future<void> _save() async {
+    if (draft.superseded) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This revision is a record and cannot be edited.')),
+      );
+      return;
+    }
     setState(() => _saving = true);
     try {
       await _store.save(draft);

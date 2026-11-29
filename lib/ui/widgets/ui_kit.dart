@@ -181,9 +181,8 @@ class AppSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = destinations.isEmpty ? appNavDestinations : destinations;
-    final selected = index.clamp(0, items.length - 1);
-    final scrollItems = items.length <= 1 ? items : items.sublist(0, items.length - 1);
-    final pinned = items.length <= 1 ? null : items.last;
+    final selected = index < 0 || index >= items.length ? -1 : index;
+    final scrollItems = items;
     final palette = AppPalette.of(context);
     return Container(
       width: 104,
@@ -221,14 +220,6 @@ class AppSidebar extends StatelessWidget {
                 ),
               ),
             ),
-            if (pinned != null)
-              _NavItem(
-                svg: pinned.svg,
-                label: pinned.railLabel,
-                selected: selected == items.length - 1,
-                spinWhenSelected: pinned.spinWhenSelected,
-                onTap: () => onSelect(items.length - 1),
-              ),
             Padding(
               padding: const EdgeInsets.only(bottom: 20),
               child: Column(

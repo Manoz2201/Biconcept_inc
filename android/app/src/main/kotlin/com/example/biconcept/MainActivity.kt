@@ -1,24 +1,55 @@
 package com.example.biconcept
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val exportChannel = "com.example.biconcept/export"
+    private val callerIdChannel = "com.example.biconcept/caller_id"
     private val saveBackup = 4101
     private val pickBackup = 4102
+    private val callerIdPermissions = 4103
     private var pendingResult: MethodChannel.Result? = null
     private var pendingBackupFile: File? = null
+    private var pendingCallerIdResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, callerIdChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "status" -> result.success(callerIdStatus())
+                    "setEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") == true
+                        if (!enabled) {
+                            CallerIdStore.setEnabled(this, false)
+                            CallerIdOverlay.hide(this)
+                            result.success(true)
+                            return@setMethodCallHandler
+                        }
+                        enableCallerId(result)
+                    }
+                    "updateDirectory" -> {
+                        val entries = call.argument<List<Any>>("entries") ?: emptyList()
+                        CallerIdStore.setDirectoryJson(this, directoryJson(entries))
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, exportChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -227,5 +258,96 @@ class MainActivity : FlutterActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(send, "Share estimate"))
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != callerIdPermissions) return
+        val result = pendingCallerIdResult ?: return
+        pendingCallerIdResult = null
+        val granted = hasPhonePermissions()
+        if (granted) {
+            CallerIdStore.setEnabled(this, true)
+            requestOverlayPermission()
+        } else {
+            CallerIdStore.setEnabled(this, false)
+        }
+        result.success(granted)
+    }
+
+    private fun enableCallerId(result: MethodChannel.Result) {
+        if (hasPhonePermissions()) {
+            CallerIdStore.setEnabled(this, true)
+            requestOverlayPermission()
+            result.success(true)
+            return
+        }
+        if (pendingCallerIdResult != null) {
+            result.error("busy", "Permission request already open", null)
+            return
+        }
+        pendingCallerIdResult = result
+        ActivityCompat.requestPermissions(this, callerIdPermissionList(), callerIdPermissions)
+    }
+
+    private fun callerIdStatus(): Map<String, Any> = mapOf(
+        "enabled" to CallerIdStore.isEnabled(this),
+        "hasPhonePermission" to hasPhonePermissions(),
+        "hasOverlayPermission" to CallerIdOverlay.canDraw(this),
+        "clientCount" to CallerIdStore.clientCount(this),
+    )
+
+    private fun hasPhonePermissions(): Boolean {
+        return callerIdPermissionList().all { permission ->
+            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun callerIdPermissionList(): Array<String> {
+        val permissions = mutableListOf(
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            permissions.add(Manifest.permission.READ_PHONE_NUMBERS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return permissions.toTypedArray()
+    }
+
+    private fun requestOverlayPermission() {
+        if (CallerIdOverlay.canDraw(this)) return
+        startActivity(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName"),
+            ),
+        )
+    }
+
+    private fun directoryJson(entries: List<Any>): String {
+        val array = JSONArray()
+        for (entry in entries) {
+            val map = entry as? Map<*, *> ?: continue
+            val keys = JSONArray()
+            val rawKeys = map["keys"]
+            if (rawKeys is List<*>) {
+                for (key in rawKeys) {
+                    if (key != null) keys.put(key.toString())
+                }
+            }
+            val row = JSONObject()
+            row.put("keys", keys)
+            row.put("name", map["name"]?.toString() ?: "")
+            row.put("project", map["project"]?.toString() ?: "")
+            array.put(row)
+        }
+        return array.toString()
     }
 }

@@ -6,6 +6,7 @@ import '../../features/auth/presentation/providers/auth_providers.dart';
 import '../../features/auth/presentation/screens/forgot_password_screen.dart';
 import '../../features/auth/presentation/screens/forbidden_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
+import '../../features/auth/presentation/screens/pin_lock_screen.dart';
 import '../../features/auth/presentation/screens/register_screen.dart';
 import '../../features/auth/presentation/screens/reset_password_screen.dart';
 import '../../features/auth/presentation/screens/session_expired_screen.dart';
@@ -86,12 +87,16 @@ import '../../features/enquiries/presentation/screens/enquiry_detail_screen.dart
 import '../../features/enquiries/presentation/screens/enquiry_list_screen.dart';
 import '../../features/messaging/presentation/screens/client_messages_screen.dart';
 import '../../features/quotations/presentation/screens/admin/admin_quotation_detail_screen.dart';
+import '../../features/realty/presentation/screens/realty_interest_form_screen.dart';
+import '../../features/realty/presentation/screens/realty_list_screen.dart';
+import '../../features/realty/presentation/screens/realty_project_detail_screen.dart';
+import '../../features/realty/presentation/screens/realty_project_form_screen.dart';
+import '../../features/realty/presentation/screens/realty_unit_form_screen.dart';
 import '../../features/quotations/presentation/screens/admin/admin_quotations_screen.dart';
 import '../../features/quotations/presentation/screens/admin/quotation_builder_screen.dart';
 import '../../features/quotations/presentation/screens/client/client_quotations_screen.dart';
 import '../../features/quotations/presentation/screens/client/quotation_detail_screen.dart';
 import '../../features/rbac/domain/permission.dart';
-import '../../features/rbac/domain/user_role.dart';
 import '../../features/rbac/presentation/rbac_provider.dart';
 import '../../features/service_requests/presentation/screens/admin/admin_service_request_detail_screen.dart';
 import '../../features/service_requests/presentation/screens/admin/admin_service_requests_screen.dart';
@@ -107,23 +112,13 @@ import '../../ui/home_page.dart';
 import 'home_location.dart';
 
 const _authPublic = {
-  '/login',
-  '/forgot-password',
-  '/reset-password',
-  '/register',
-  '/verify-email',
-  '/session-expired',
+  '/pin',
   '/splash',
   '/403',
 };
 
 bool isPublicLocation(String location) {
-  if (_authPublic.contains(location)) return true;
-  if (location == '/') return true;
-  if (location == '/services' || location.startsWith('/services/')) return true;
-  if (location == '/portfolio' || location.startsWith('/portfolio/')) return true;
-  if (location == '/team' || location == '/about' || location == '/contact') return true;
-  return false;
+  return _authPublic.contains(location);
 }
 
 final appRouterProvider = Provider<GoRouter>((ref) {
@@ -144,36 +139,28 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       }
 
       if (session.isAuthenticated &&
-          (location == '/login' || location == '/splash' || location == '/session-expired')) {
+          (location == '/pin' ||
+              location == '/login' ||
+              location == '/splash' ||
+              location == '/session-expired' ||
+              location == '/register' ||
+              location == '/forgot-password' ||
+              location == '/reset-password' ||
+              location == '/verify-email')) {
         return homeLocationFor(session.user?.role);
       }
 
       if (!session.isAuthenticated && location == '/splash') {
-        return '/';
+        return '/pin';
       }
 
       if (!session.isAuthenticated && !public) {
-        return '/login';
+        return '/pin';
       }
 
-      final role = session.user?.role;
-      if (session.isAuthenticated && role != null) {
-        if (role == UserRole.client && (location == '/chat' || location.startsWith('/chat/'))) {
-          if (location == '/chat') return '/client/chat';
-          return '/client/chat/${state.uri.pathSegments.last}';
-        }
-        if (role == UserRole.client && isStaffOnlyLocation(location)) {
-          return '/client/dashboard';
-        }
-        if (role == UserRole.vendor && (isStaffOnlyLocation(location) || isClientPortalLocation(location))) {
-          return '/vendor/dashboard';
-        }
-        if (role != UserRole.client && isClientPortalLocation(location)) {
-          return staffLocationFromClientRoute(role);
-        }
-        if (role != UserRole.vendor && isVendorPortalLocation(location)) {
-          return role == UserRole.client ? '/client/dashboard' : '/admin/vendors';
-        }
+      if (session.isAuthenticated &&
+          (isClientPortalLocation(location) || isVendorPortalLocation(location))) {
+        return '/app';
       }
 
       final required = _permissionFor(location);
@@ -187,6 +174,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     },
     routes: [
       GoRoute(path: '/splash', builder: (context, state) => const SplashScreen()),
+      GoRoute(path: '/pin', builder: (context, state) => const PinLockScreen()),
       GoRoute(path: '/login', builder: (context, state) => const LoginScreen()),
       GoRoute(path: '/forgot-password', builder: (context, state) => const ForgotPasswordScreen()),
       GoRoute(path: '/reset-password', builder: (context, state) => const ResetPasswordScreen()),
@@ -209,6 +197,40 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/about', builder: (context, state) => const AboutScreen()),
       GoRoute(path: '/contact', builder: (context, state) => const ContactScreen()),
       GoRoute(path: '/app', builder: (context, state) => const EstimateHomePage()),
+      GoRoute(path: '/realty', builder: (context, state) => const RealtyListScreen()),
+      GoRoute(path: '/realty/new', builder: (context, state) => const RealtyProjectFormScreen()),
+      GoRoute(
+        path: '/realty/interest/new',
+        builder: (context, state) => RealtyInterestFormScreen(
+          projectId: state.uri.queryParameters['projectId'],
+          unitId: state.uri.queryParameters['unitId'],
+        ),
+      ),
+      GoRoute(
+        path: '/realty/interest/:interestId',
+        builder: (context, state) => RealtyInterestFormScreen(
+          interestId: state.pathParameters['interestId'],
+        ),
+      ),
+      GoRoute(
+        path: '/realty/:id/edit',
+        builder: (context, state) => RealtyProjectFormScreen(projectId: state.pathParameters['id']),
+      ),
+      GoRoute(
+        path: '/realty/:id/units/new',
+        builder: (context, state) => RealtyUnitFormScreen(projectId: state.pathParameters['id']!),
+      ),
+      GoRoute(
+        path: '/realty/:id/units/:unitId',
+        builder: (context, state) => RealtyUnitFormScreen(
+          projectId: state.pathParameters['id']!,
+          unitId: state.pathParameters['unitId'],
+        ),
+      ),
+      GoRoute(
+        path: '/realty/:id',
+        builder: (context, state) => RealtyProjectDetailScreen(projectId: state.pathParameters['id']!),
+      ),
       GoRoute(path: '/admin/catalog', builder: (context, state) => const CatalogDashboardScreen()),
       GoRoute(path: '/admin/catalog/services/new', builder: (context, state) => const ServiceFormScreen()),
       GoRoute(
@@ -660,6 +682,7 @@ Permission? _permissionFor(String location) {
   if (location == '/admin/change-requests' || location.startsWith('/admin/change-requests/')) {
     return Permission.changeRequestView;
   }
+  if (location.startsWith('/realty')) return Permission.realtyView;
   if (location == '/admin/projects/new') return Permission.projectCreate;
   if (RegExp(r'^/admin/projects/[^/]+/edit$').hasMatch(location)) return Permission.projectEdit;
   if (RegExp(r'^/admin/projects/[^/]+/vendors$').hasMatch(location)) return Permission.projectVendorView;
@@ -760,7 +783,7 @@ Permission? _permissionFor(String location) {
 }
 
 String? requireAuthRedirect({required bool isAuthenticated, required String location}) {
-  if (!isAuthenticated && !isPublicLocation(location)) return '/login';
+  if (!isAuthenticated && !isPublicLocation(location)) return '/pin';
   return null;
 }
 

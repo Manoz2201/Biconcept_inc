@@ -24,6 +24,13 @@ const _phase3Staff = {
   Permission.messageSend,
 };
 
+const _realtyStaff = {
+  Permission.realtyView,
+  Permission.realtyCreate,
+  Permission.realtyEdit,
+  Permission.realtyDelete,
+};
+
 const _phase4Core = {
   Permission.projectView,
   Permission.projectCreate,
@@ -366,6 +373,7 @@ const Map<UserRole, Set<Permission>> kRolePermissions = {
     Permission.quotationReject,
     Permission.clientPortalAccess,
     Permission.vendorPortalAccess,
+    ..._realtyStaff,
   },
   UserRole.admin: {
     Permission.userView,
@@ -385,6 +393,7 @@ const Map<UserRole, Set<Permission>> kRolePermissions = {
     ..._phase8Admin,
     ..._phase9Admin,
     Permission.clientPortalAccess,
+    ..._realtyStaff,
   },
   UserRole.architect: {
     Permission.clientView,
@@ -399,6 +408,7 @@ const Map<UserRole, Set<Permission>> kRolePermissions = {
     ..._phase7Architect,
     ..._phase8Architect,
     ..._phase9Architect,
+    ..._realtyStaff,
   },
   UserRole.accountant: {
     Permission.clientView,

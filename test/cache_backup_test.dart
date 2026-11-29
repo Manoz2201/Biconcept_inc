@@ -20,6 +20,7 @@ void main() {
         brand: 'BiConcept Test',
         companyAddress: 'D-41, Second Floor, Noida',
         companyPhone: '+91 8178869148',
+        estimateLogoFileId: 'logo-file-1',
         lastClient: 'OM CRE',
         lastProject: 'Noida, Sector 27',
         recentAreaNames: ['Reception', 'Cabin'],
@@ -56,6 +57,7 @@ void main() {
 
     final restored = await LocalCache.instance.loadPrefs();
     expect(restored.brand, 'BiConcept Test');
+    expect(restored.estimateLogoFileId, 'logo-file-1');
     expect(restored.lastClient, 'OM CRE');
     expect(restored.recentAreaNames, ['Reception', 'Cabin']);
 

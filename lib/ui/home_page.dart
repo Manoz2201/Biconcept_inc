@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
 import '../agent/catalog_tools.dart';
 import '../data/app_update_service.dart';
@@ -10,6 +11,7 @@ import '../data/draft_store.dart';
 import '../models/estimate_document.dart';
 import '../models/estimate_models.dart';
 import '../theme/app_theme.dart';
+import '../features/realty/presentation/screens/realty_list_screen.dart';
 import 'agent_panel.dart';
 import 'clients_page.dart';
 import 'dashboard_page.dart';
@@ -30,6 +32,14 @@ class EstimateHomePage extends StatefulWidget {
 }
 
 class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBindingObserver {
+  static const _homeTab = 0;
+  static const _estimatesTab = 1;
+  static const _clientsTab = 2;
+  static const _realtyTab = 3;
+  static const _calendarTab = 4;
+  static const _ratesTab = 5;
+  static const _settingsTab = 6;
+
   late Future<EstimateCatalog> _catalogFuture;
   int _tab = 0;
   String _query = '';
@@ -137,12 +147,21 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
                     if (compact)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: AgentLauncherButton(onPressed: () => _openAgentSheet(catalog)),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            SettingsNavButton(
+                              selected: _tab == _settingsTab,
+                              onPressed: () => setState(() {
+                                _tab = _settingsTab;
+                                _query = '';
+                              }),
+                            ),
+                            AgentLauncherButton(onPressed: () => _openAgentSheet(catalog)),
+                          ],
                         ),
                       ),
-                    if (_tab != 5)
+                    if (_tab != _settingsTab)
                       ListenableBuilder(
                         listenable: AppUpdateNotice.instance,
                         builder: (context, _) {
@@ -162,7 +181,7 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
                                 subtitle: const Text('Download and install in the app — GitHub will not open'),
                                 trailing: TextButton(
                                   onPressed: () {
-                                    setState(() => _tab = 5);
+                                    setState(() => _tab = _settingsTab);
                                     WidgetsBinding.instance.addPostFrameCallback((_) {
                                       unawaited(_settingsKey.currentState?.installAvailableUpdate() ?? Future<void>.value());
                                     });
@@ -174,7 +193,7 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
                           );
                         },
                       ),
-                    if (_tab == 2)
+                    if (_tab == _clientsTab)
                       AppHeader(
                         title: '',
                         muted: true,
@@ -189,14 +208,15 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
                           DashboardPage(
                             drafts: _drafts,
                             onOpenEstimates: () => setState(() {
-                              _tab = 1;
+                              _tab = _estimatesTab;
                               _statusFilter = null;
                             }),
                             onOpenStatus: (status) => setState(() {
-                              _tab = 1;
+                              _tab = _estimatesTab;
                               _statusFilter = status;
                             }),
-                            onOpenCalendar: () => setState(() => _tab = 3),
+                            onOpenCalendar: () => setState(() => _tab = _calendarTab),
+                            onOpenRealty: () => setState(() => _tab = _realtyTab),
                           ),
                           EstimatesPage(
                             drafts: _drafts,
@@ -205,7 +225,10 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
                             statusFilter: _statusFilter,
                             onStatusFilter: (status) => setState(() => _statusFilter = status),
                             onCreate: () => _newEstimate(catalog),
-                            onChanged: _reloadDrafts,
+                            onChanged: () async {
+                              await _reloadDrafts();
+                              await _clientsKey.currentState?.reload();
+                            },
                           ),
                           ClientsPage(
                             key: _clientsKey,
@@ -216,6 +239,7 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
                             onEstimatesChanged: _reloadDrafts,
                             onOpenQuotation: (draft) => _openQuotation(catalog, draft),
                           ),
+                          const RealtyListScreen(embedded: true),
                           CalendarPage(drafts: _drafts, compact: compact),
                           RateCardPage(catalog: catalog, query: _query, compact: compact),
                           SettingsPage(
@@ -240,6 +264,11 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
                   catalog: catalog,
                   initiallyExpanded: _showAgent,
                   onExpandedChanged: (value) => setState(() => _showAgent = value),
+                  settingsSelected: _tab == _settingsTab,
+                  onOpenSettings: () => setState(() {
+                    _tab = _settingsTab;
+                    _query = '';
+                  }),
                   actions: AgentActions(
                     onNavigate: (screen) => _navigate(screen),
                     onOpenQuotation: (draft) => _openQuotation(catalog, draft),
@@ -252,21 +281,43 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
             ),
           ),
           floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
-          floatingActionButton: _tab == 1
+          floatingActionButton: _tab == _estimatesTab
               ? FloatingActionButton(
                   onPressed: () => _newEstimate(catalog),
                   tooltip: 'New estimate',
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
                   child: const Icon(Icons.add, size: 28),
                 )
-              : _tab == 2
+              : _tab == _clientsTab
                   ? FloatingActionButton(
                       onPressed: () => _addClient(),
                       tooltip: 'New client',
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                       child: const Icon(Icons.add, size: 28),
                     )
-                  : null,
+                  : _tab == _realtyTab
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            FloatingActionButton.extended(
+                              heroTag: 'home-realty-buyer',
+                              onPressed: () => context.push('/realty/interest/new'),
+                              tooltip: 'Add buyer',
+                              icon: const Icon(Icons.person_add_outlined),
+                              label: const Text('Add buyer'),
+                            ),
+                            const SizedBox(height: 12),
+                            FloatingActionButton.extended(
+                              heroTag: 'home-realty-project',
+                              onPressed: () => context.push('/realty/new'),
+                              tooltip: 'Add project',
+                              icon: const Icon(Icons.add),
+                              label: const Text('Add project'),
+                            ),
+                          ],
+                        )
+                      : null,
           bottomNavigationBar: compact
               ? AppBottomNav(
                   selectedIndex: _tab,
@@ -285,22 +336,27 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
     setState(() {
       switch (screen) {
         case 'dashboard':
-          _tab = 0;
+          _tab = _homeTab;
         case 'estimates':
-          _tab = 1;
+          _tab = _estimatesTab;
         case 'clients':
         case 'client':
         case 'crm':
-          _tab = 2;
+          _tab = _clientsTab;
+        case 'realty':
+        case 'real estate':
+        case 'realestate':
+        case 'inventory':
+          _tab = _realtyTab;
         case 'calendar':
         case 'accounts':
         case 'payments':
-          _tab = 3;
+          _tab = _calendarTab;
         case 'rate_card':
         case 'rate card':
-          _tab = 4;
+          _tab = _ratesTab;
         case 'settings':
-          _tab = 5;
+          _tab = _settingsTab;
       }
     });
   }
@@ -321,6 +377,14 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
       panel: AgentPanel(
         catalog: catalog,
         onCollapse: () => Navigator.pop(context),
+        settingsSelected: _tab == _settingsTab,
+        onOpenSettings: () {
+          Navigator.pop(context);
+          setState(() {
+            _tab = _settingsTab;
+            _query = '';
+          });
+        },
         actions: AgentActions(
           onNavigate: (screen) {
             Navigator.pop(context);
@@ -338,9 +402,9 @@ class _EstimateHomePageState extends State<EstimateHomePage> with WidgetsBinding
   }
 
   String get _searchHint => switch (_tab) {
-        1 => 'Search client or project',
-        2 => 'Search client, phone or project',
-        4 => 'Search work type, scope or area',
+        _estimatesTab => 'Search client or project',
+        _clientsTab => 'Search client, phone or project',
+        _ratesTab => 'Search work type, scope or area',
         _ => 'Search',
       };
 

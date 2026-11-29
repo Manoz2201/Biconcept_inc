@@ -1,5 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
 import '../data/analytics.dart';
 import '../data/schedule.dart';
@@ -15,12 +16,14 @@ class DashboardPage extends StatelessWidget {
     this.onOpenEstimates,
     this.onOpenStatus,
     this.onOpenCalendar,
+    this.onOpenRealty,
   });
 
   final List<EstimateDraft> drafts;
   final VoidCallback? onOpenEstimates;
   final ValueChanged<EstimateStatus>? onOpenStatus;
   final VoidCallback? onOpenCalendar;
+  final VoidCallback? onOpenRealty;
 
   @override
   Widget build(BuildContext context) {
@@ -43,6 +46,8 @@ class DashboardPage extends StatelessWidget {
           padding: EdgeInsets.fromLTRB(pad, compact ? 4 : 8, pad, compact ? AppBreakpoints.navClearance : 32),
           children: [
             _DashboardHero(compact: compact),
+            const SizedBox(height: 16),
+            _RealtyShortcut(onOpen: onOpenRealty),
             const SizedBox(height: 20),
             _KpiGrid(
               analytics: analytics,
@@ -122,6 +127,43 @@ class _DashboardHero extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _RealtyShortcut extends StatelessWidget {
+  const _RealtyShortcut({this.onOpen});
+
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.card,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onOpen ?? () => context.push('/realty'),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(Icons.holiday_village_outlined, color: AppColors.primary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Real estate CRM', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+                    Text('Projects, inventory, types, and unit details', style: TextStyle(color: AppColors.muted, fontSize: 13)),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, color: AppColors.muted),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

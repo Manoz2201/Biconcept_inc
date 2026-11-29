@@ -16,6 +16,7 @@ import '../data/settings_store.dart';
 import '../models/estimate_document.dart';
 import '../models/estimate_models.dart';
 import '../theme/app_theme.dart';
+import 'widgets/app_nav.dart';
 
 const kAgentName = 'Manoj Singharya';
 const kAgentNameLower = 'manoj singharya';
@@ -75,6 +76,8 @@ class CollapsibleAgentPanel extends StatefulWidget {
     this.actions,
     this.initiallyExpanded = true,
     this.onExpandedChanged,
+    this.onOpenSettings,
+    this.settingsSelected = false,
   });
 
   final EstimateCatalog catalog;
@@ -82,6 +85,8 @@ class CollapsibleAgentPanel extends StatefulWidget {
   final AgentActions? actions;
   final bool initiallyExpanded;
   final ValueChanged<bool>? onExpandedChanged;
+  final VoidCallback? onOpenSettings;
+  final bool settingsSelected;
 
   @override
   State<CollapsibleAgentPanel> createState() => CollapsibleAgentPanelState();
@@ -128,7 +133,11 @@ class CollapsibleAgentPanelState extends State<CollapsibleAgentPanel> {
     if (!_expanded) {
       return SizedBox(
         width: 56,
-        child: _CollapsedAgentRail(onExpand: expand),
+        child: _CollapsedAgentRail(
+          onExpand: expand,
+          onOpenSettings: widget.onOpenSettings,
+          settingsSelected: widget.settingsSelected,
+        ),
       );
     }
     return SizedBox(
@@ -144,6 +153,8 @@ class CollapsibleAgentPanelState extends State<CollapsibleAgentPanel> {
             input: _input,
             busy: _busy,
             onCollapse: collapse,
+            onOpenSettings: widget.onOpenSettings,
+            settingsSelected: widget.settingsSelected,
             onBusy: (value) => setState(() => _busy = value),
           );
         },
@@ -153,42 +164,57 @@ class CollapsibleAgentPanelState extends State<CollapsibleAgentPanel> {
 }
 
 class _CollapsedAgentRail extends StatelessWidget {
-  const _CollapsedAgentRail({required this.onExpand});
+  const _CollapsedAgentRail({
+    required this.onExpand,
+    this.onOpenSettings,
+    this.settingsSelected = false,
+  });
 
   final VoidCallback onExpand;
+  final VoidCallback? onOpenSettings;
+  final bool settingsSelected;
 
   @override
   Widget build(BuildContext context) {
     return Material(
       color: AppColors.background,
-      child: InkWell(
-        onTap: onExpand,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            border: Border(left: BorderSide(color: AppColors.primary.withValues(alpha: 0.35))),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            child: Column(
-              children: [
-                Icon(Icons.chevron_left, size: 20, color: AppColors.muted),
-                const SizedBox(height: 16),
-                const _AgentAvatar(size: 32),
-                const SizedBox(height: 16),
-                RotatedBox(
-                  quarterTurns: 1,
-                  child: Text(
-                    'manoj',
-                    style: TextStyle(
-                      color: AppColors.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 1.6,
-                    ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(left: BorderSide(color: AppColors.primary.withValues(alpha: 0.35))),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Column(
+            children: [
+              IconButton(
+                tooltip: 'Open $kAgentName',
+                onPressed: onExpand,
+                icon: Icon(Icons.chevron_left, size: 20, color: AppColors.muted),
+              ),
+              IconButton(
+                tooltip: 'Ask $kAgentName',
+                onPressed: onExpand,
+                icon: const _AgentAvatar(size: 32),
+              ),
+              if (onOpenSettings != null)
+                SettingsNavButton(
+                  selected: settingsSelected,
+                  onPressed: onOpenSettings!,
+                ),
+              const SizedBox(height: 16),
+              RotatedBox(
+                quarterTurns: 1,
+                child: Text(
+                  'manoj',
+                  style: TextStyle(
+                    color: AppColors.primary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.6,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -203,12 +229,16 @@ class AgentPanel extends StatefulWidget {
     this.draft,
     this.actions,
     this.onCollapse,
+    this.onOpenSettings,
+    this.settingsSelected = false,
   });
 
   final EstimateCatalog catalog;
   final EstimateDraft? draft;
   final AgentActions? actions;
   final VoidCallback? onCollapse;
+  final VoidCallback? onOpenSettings;
+  final bool settingsSelected;
 
   @override
   State<AgentPanel> createState() => _AgentPanelState();
@@ -243,6 +273,8 @@ class _AgentPanelState extends State<AgentPanel> {
           input: _input,
           busy: _busy,
           onCollapse: widget.onCollapse,
+          onOpenSettings: widget.onOpenSettings,
+          settingsSelected: widget.settingsSelected,
           onBusy: (value) => setState(() => _busy = value),
         );
       },
@@ -260,6 +292,8 @@ class _AgentChatView extends StatelessWidget {
     this.draft,
     this.actions,
     this.onCollapse,
+    this.onOpenSettings,
+    this.settingsSelected = false,
   });
 
   final EstimateCatalog catalog;
@@ -270,6 +304,8 @@ class _AgentChatView extends StatelessWidget {
   final bool busy;
   final ValueChanged<bool> onBusy;
   final VoidCallback? onCollapse;
+  final VoidCallback? onOpenSettings;
+  final bool settingsSelected;
 
   List<String> get _prompts => draft == null
       ? const [
@@ -349,6 +385,11 @@ class _AgentChatView extends StatelessWidget {
       child: Row(
         children: [
           const _AgentAvatar(size: 40),
+          if (onOpenSettings != null)
+            SettingsNavButton(
+              selected: settingsSelected,
+              onPressed: onOpenSettings!,
+            ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

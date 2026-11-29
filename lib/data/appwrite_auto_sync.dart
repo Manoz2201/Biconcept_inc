@@ -73,7 +73,9 @@ class AppwriteAutoSync extends ChangeNotifier {
           notifyListeners();
         });
     CloudHooks.afterPrefsApplied = (prefs) async {
-      await _store.applyCentralCredentials(AppPrefsCache.fromJson(prefs));
+      try {
+        await _store.applyCentralCredentials(AppPrefsCache.fromJson(prefs));
+      } catch (_) {}
     };
   }
 
@@ -87,6 +89,7 @@ class AppwriteAutoSync extends ChangeNotifier {
     notifyListeners();
     unawaited(_store.loadCloudflare());
     unawaited(_store.loadGitHub());
+    unawaited(_store.loadGemini());
     _periodic = Timer.periodic(periodicInterval, (_) {
       unawaited(syncNow(silent: true));
     });

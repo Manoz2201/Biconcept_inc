@@ -45,9 +45,15 @@ class ChatRepositoryImpl implements ChatRepository {
   ChatDatabase get db => _db;
   ChatRemote get remote => _remote;
 
+  bool get _localOnly {
+    final id = _userId();
+    return id.isEmpty || id.startsWith('pin_');
+  }
+
   @override
   void startRealtime() {
     _subscription?.close();
+    if (_localOnly) return;
     try {
       _subscription = _remote.listen((payload) {
         if (payload.isEmpty) return;
@@ -162,6 +168,10 @@ class ChatRepositoryImpl implements ChatRepository {
   @override
   Future<void> catchUp() async {
     final state = await _db.readSyncState('catch_up');
+    if (_localOnly) {
+      await _db.writeSyncState(SyncState(key: 'catch_up', lastCursor: state.lastCursor, isSyncing: false));
+      return;
+    }
     await _db.writeSyncState(state.copyWith(isSyncing: true, lastError: null));
     try {
       var cursor = state.lastCursor;
@@ -177,7 +187,6 @@ class ChatRepositoryImpl implements ChatRepository {
       await _db.writeSyncState(SyncState(key: 'catch_up', lastCursor: cursor, isSyncing: false));
     } catch (error) {
       await _db.writeSyncState(state.copyWith(isSyncing: false, lastError: error.toString()));
-      rethrow;
     }
   }
 
@@ -244,6 +253,18 @@ class ChatRepositoryImpl implements ChatRepository {
   }
 
   Future<void> _uploadOne(ChatMessage message) async {
+    if (_localOnly) {
+      await _db.upsertMessage(
+        message.copyWith(
+          remoteId: message.remoteId ?? message.localId,
+          status: MessageStatus.sent,
+          retryCount: 0,
+          clearNextRetry: true,
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+      return;
+    }
     var current = message;
     try {
       final uploadedFiles = <ChatAttachment>[];

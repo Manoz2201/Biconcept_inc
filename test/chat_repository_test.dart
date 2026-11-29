@@ -228,6 +228,35 @@ void main() {
     expect((await db.readSyncState('catch_up')).lastCursor, '2026-01-01T00:00:00.000Z');
   });
 
+  test('pin session keeps chat local and does not throw on catch-up', () async {
+    final db = ChatDatabase();
+    final remote = FakeChatRemote(failTimes: 99);
+    remote.catchUpRows = [
+      ChatMessage(
+        localId: 'should-not-import',
+        remoteId: 'should-not-import',
+        conversationId: conversationIdFor('pin_a', 'you'),
+        senderId: 'you',
+        receiverId: 'pin_a',
+        body: 'remote',
+        status: MessageStatus.sent,
+        createdAt: DateTime.parse('2026-01-01T00:00:00Z'),
+        updatedAt: DateTime.parse('2026-01-01T00:00:00Z'),
+      ),
+    ];
+    final repo = ChatRepositoryImpl(
+      db: db,
+      remote: remote,
+      userId: () => 'pin_a',
+      newLocalId: () => 'pin-local',
+    );
+    await repo.sendMessage(senderId: 'pin_a', receiverId: 'you', body: 'local note');
+    await CatchUpSync(repo).run();
+    expect(await db.findByLocalId('should-not-import'), isNull);
+    expect((await db.findByLocalId('pin-local'))!.status, MessageStatus.sent);
+    expect(remote.uploaded, isEmpty);
+  });
+
   test('reconnect runs catch-up and the outbox worker', () async {
     final db = ChatDatabase();
     final remote = FakeChatRemote(failTimes: 1);
